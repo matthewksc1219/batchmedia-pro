@@ -57,3 +57,15 @@ class LayoutGroupsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToolGroupsTest(unittest.TestCase):
+    """v1.1.3：工具區分組兩列，8 卡全保留無重複。"""
+
+    def test_tool_groups_partition_all_tools(self):
+        grouped = [n for _, names in bm.TOOL_GROUPS for n in names]
+        self.assertEqual(sorted(grouped), sorted(bm.TOOLS))
+        self.assertEqual(len(grouped), len(set(grouped)))
+        self.assertEqual(len(bm.TOOL_GROUPS), 2)
+        for _, names in bm.TOOL_GROUPS:
+            self.assertEqual(len(names), 4)

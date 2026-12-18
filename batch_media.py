@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 APP_NAME = "BatchMedia Pro"
 MEDIA_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts", ".m2ts", ".mts",
               ".wmv", ".flv", ".mpg", ".mpeg", ".m4v", ".3gp", ".ogv",
@@ -1174,6 +1174,11 @@ TOOLS: dict[str, dict] = {
     "watermark": dict(label="加水印／Logo", desc="位置透明度可調", icon="💧"),
     "audio_tracks": dict(label="音軌分軌匯出", desc="每條音軌一個檔", icon="🎚️"),
 }
+# v1.1.3：工具區分組兩列（唔刪功能，8 卡全保留，只係分組排版）
+TOOL_GROUPS: list[tuple[str, list[str]]] = [
+    ("✂️ 剪輯加工", ["merge", "split", "silence", "speed"]),
+    ("🖼️ 圖片與音軌", ["gif", "contact_sheet", "watermark", "audio_tracks"]),
+]
 
 def suggested_parallel() -> int:
     """按 CPU 核心智能建議平行數（1–4）。"""
@@ -2095,10 +2100,9 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         return vars_[name]
 
     # ---- 頂欄
-    top = ttk.Frame(root, padding=10)
+    top = ttk.Frame(root, padding=(14, 6))
     top.pack(fill="x")
-    ttk.Label(top, text=f"🎬 {APP_NAME}", style="Title.TLabel").pack(side="left")
-    ttk.Label(top, text="批量影音轉檔大師", style="Sub.TLabel").pack(side="left", padx=8)
+    ttk.Label(top, text=f"🎬 {APP_NAME} 批量影音轉檔", style="Title.TLabel").pack(side="left")
     lang_var = tk.StringVar(value="繁體中文")
     lang_box = ttk.Combobox(top, textvariable=lang_var, width=11, state="readonly",
                             values=["繁體中文", "简体中文", "English"])
@@ -2108,8 +2112,10 @@ def run_gui(initial_files: list[str] | None = None) -> int:
                     command=lambda: set_mode()).pack(side="right", padx=4)
     ttk.Radiobutton(top, text="普通模式", variable=mode_var, value="normal",
                     command=lambda: set_mode()).pack(side="right", padx=4)
-    engine_lbl = ttk.Label(top, text=ffmpeg_version(), style="Sub.TLabel")
-    engine_lbl.pack(side="right", padx=10)
+    _ev = ffmpeg_version()
+    engine_lbl = ttk.Label(top, text=("FFmpeg ✓" if _ev.startswith("ffmpeg")
+                                      else _ev), style="Sub.TLabel")
+    engine_lbl.pack(side="right", padx=8)
 
     status_var = tk.StringVar(value=T("ready") if FFMPEG else ENGINE_HELP)
     # ---- 檔案區
@@ -2366,15 +2372,21 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     # ---- v1.1.0 工具卡 + 智能助手（普通模式大字大掣白話）
     tools_frame = ttk.LabelFrame(root, text="③ 工具（一按即做，唔使識設定）", padding=10)
     tools_frame.pack(fill="x", padx=14, pady=6)
-    for idx, (tname, tool) in enumerate(TOOLS.items()):
-        b = ttk.Button(tools_frame,
-                       text=f"{tool['icon']} {tool['label']}\n{tool['desc']}",
-                       style="Card.TButton",
-                       command=lambda n=tname: run_tool_gui(n))
-        b.grid(row=0, column=idx, padx=4, pady=4, sticky="nsew")
-        tools_frame.columnconfigure(idx, weight=1)
+    # v1.1.3：8 卡分組兩列，每列左邊有分組名，卡更闊更好㩒
+    for r, (glabel, tnames) in enumerate(TOOL_GROUPS):
+        ttk.Label(tools_frame, text=glabel, font=("", 11, "bold")).grid(
+            row=r, column=0, sticky="w", padx=(2, 8), pady=4)
+        for c, tname in enumerate(tnames):
+            tool = TOOLS[tname]
+            b = ttk.Button(tools_frame,
+                           text=f"{tool['icon']} {tool['label']}\n{tool['desc']}",
+                           style="Card.TButton",
+                           command=lambda n=tname: run_tool_gui(n))
+            b.grid(row=r, column=c + 1, padx=4, pady=4, sticky="nsew")
+            tools_frame.columnconfigure(c + 1, weight=1)
     helper_row = ttk.Frame(tools_frame)
-    helper_row.grid(row=1, column=0, columnspan=len(TOOLS), sticky="w", pady=(6, 0))
+    helper_row.grid(row=len(TOOL_GROUPS), column=0, columnspan=5,
+                    sticky="w", pady=(6, 0))
     ttk.Button(helper_row, text="🔍 轉換前預檢（幾大／幾耐／夠唔夠位）",
                style="Card.TButton", command=lambda: preflight_gui()).pack(side="left", padx=2)
     ttk.Button(helper_row, text="💡 智能推薦用途",
