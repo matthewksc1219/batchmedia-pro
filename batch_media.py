@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 APP_NAME = "BatchMedia Pro"
 MEDIA_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts", ".m2ts", ".mts",
               ".wmv", ".flv", ".mpg", ".mpeg", ".m4v", ".3gp", ".ogv",

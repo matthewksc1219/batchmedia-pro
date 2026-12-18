@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.2（2026-12-19）
+- 修復 GitHub Actions 打包失敗：Windows 下載腳本印中文觸發
+  UnicodeEncodeError（cp1252），改為 stdout/stderr 強制 UTF-8 安全輸出
+- macOS 引擎來源 evermeet.cx 回傳 HTTP 410，改用 Martin Riedl
+  靜態建置（arm64/x86_64 分開）＋ OSXExperts 後備來源，
+  主來源失敗自動切換；下載加三次重試，全部失敗先報錯並列明原因
+
 ## v1.1.1（2026-12-19）
 - 版面寬鬆化：21 張用途卡由 7×3 卡片牆改為分組（常用 6／收藏剪輯 5／
   抽音訊 5／音檔轉檔 5）＋最近使用＋搜尋；普通模式首屏只突出常用
