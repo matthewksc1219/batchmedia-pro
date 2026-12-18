@@ -1,4 +1,4 @@
-# BatchMedia Pro（批量影音轉檔大師）v1.1.0
+# BatchMedia Pro（批量影音轉檔大師）v1.1.1
 
 批量將影片檔或音檔轉檔嘅專業程式：**普通模式**一按用途預設、**進階模式**全面專業控制。
 跨平台（Windows / macOS / Linux），GUI + CLI 雙模式，引擎為 FFmpeg（打包版內置，零安裝）。
@@ -9,7 +9,7 @@
 
 ## 普通模式（預設，易用）
 1. 加入多個檔案或成個資料夾（可包含子資料夾；有 tkdnd 時可拖放）
-2. 揀用途卡：通用 MP4、手機、WhatsApp 細檔案、YouTube、電視、HEVC 細檔案、AV1、
+2. 揀用途卡（首屏只出常用 6 張大卡，其餘分組／最近使用／搜尋收起，唔逼）：通用 MP4、手機、WhatsApp 細檔案、YouTube、電視、HEVC 細檔案、AV1、
    網頁 WebM、剪輯 ProRes、剪輯 DNxHR、收藏 MKV 無損、只抽音訊（MP3/AAC/FLAC/WAV/Opus）、
    音檔批量轉 MP3/FLAC/AAC/Opus/WAV
 3. 畫質（細檔案／平衡／高畫質／無損）、輸出資料夾、保留資料夾結構、檔案已存在政策
