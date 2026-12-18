@@ -1,0 +1,4 @@
+源碼版用戶：如果系統未裝 FFmpeg，可將 ffmpeg 同 ffprobe
+（Windows 為 ffmpeg.exe / ffprobe.exe）放喺呢個 tools 資料夾，
+程式會自動偵測使用。打包版已內置引擎，唔使理呢度。
+下載：https://ffmpeg.org/download.html

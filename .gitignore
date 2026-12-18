@@ -1,0 +1,6 @@
+__pycache__/
+dist/
+build/
+packaging/bundled-tools/
+*.part.*
+.batchmedia_state.json
