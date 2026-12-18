@@ -28,9 +28,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install PyInstaller
-        run: pip install pyinstaller pillow numpy
-      - name: Generate icon
-        run: python packaging/make_icons.py
+        run: pip install pyinstaller pillow
       - name: Bundle FFmpeg engine (users install nothing)
         run: python packaging/fetch_codecs.py
       - name: Build
