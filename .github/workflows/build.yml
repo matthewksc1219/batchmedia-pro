@@ -1,0 +1,96 @@
+name: Build BatchMediaPro
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+          - os: macos-latest
+            label: macOS-AppleSilicon
+          - os: macos-15-intel
+            label: macOS-Intel
+          - os: ubuntu-latest
+            label: Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller
+        run: pip install pyinstaller pillow
+      - name: Bundle FFmpeg engine (users install nothing)
+        run: python packaging/fetch_codecs.py
+      - name: Build
+        run: pyinstaller packaging/BatchMediaPro.spec --noconfirm
+      - name: Smoke test
+        shell: bash
+        run: |
+          if [ -f dist/BatchMediaPro.exe ]; then ./dist/BatchMediaPro.exe --version;
+          elif [ -d dist/BatchMediaPro.app ]; then dist/BatchMediaPro.app/Contents/MacOS/BatchMediaPro --version;
+          else ./dist/BatchMediaPro --version; fi
+      - name: Package artifact
+        shell: bash
+        run: |
+          cp 用戶手冊.md PRIVACY.md LICENSE_EULA.md dist/ 2>/dev/null || true
+          cd dist && zip -r ../BatchMediaPro-${{ matrix.label }}.zip . || true
+          ls -lh ..
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatchMediaPro-${{ matrix.label }}
+          path: |
+            BatchMediaPro-${{ matrix.label }}.zip
+            dist/
+          if-no-files-found: error
+  release-draft-manifest:
+    # 打包後自動產生 Release 草稿資產清單（只做清單，唔真發布、唔建立 Release）
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Generate release draft asset manifest
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          assets = []
+          for p in sorted(Path("artifacts").rglob("*.zip")):
+              h = hashlib.sha256(p.read_bytes()).hexdigest()
+              assets.append({"name": p.name, "bytes": p.stat().st_size,
+                             "sha256": h})
+          manifest = {"tag": os.environ.get("GITHUB_REF_NAME", ""),
+                      "draft": True, "published": False, "assets": assets}
+          Path("release_draft_manifest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+          lines = ["# Release 草稿資產清單（未發布）", "",
+                   f"Tag：{manifest['tag']}", ""]
+          lines += [f"- {a['name']}（{a['bytes']} bytes，SHA-256 {a['sha256']}）"
+                    for a in assets] or ["- （未有資產）"]
+          Path("release_draft_manifest.md").write_text(
+              "\n".join(lines) + "\n", encoding="utf-8")
+          print("\n".join(lines))
+          PY
+      - name: Upload manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-draft-manifest
+          path: |
+            release_draft_manifest.json
+            release_draft_manifest.md
+          if-no-files-found: error
