@@ -16,6 +16,29 @@ from pathlib import Path
 
 VERSION = "1.2.0"
 APP_NAME = "BatchMedia Pro"
+
+# ---- 溫和新版本提示（update_check.py；失敗靜默、唔阻啟動/主要功能）----
+try:
+    import update_check as _uc
+except Exception:  # 單檔運行搵唔到模組時靜默停用提示
+    _uc = None
+def _update_state_path():
+    return Path.home() / ".batchmedia_pro" / "update_check.json"
+def _check_update_cli(lang="zh-Hant"):
+    if _uc is None:
+        print("暫時未能檢查新版本，唔影響使用。"); return 0
+    return _uc.cli_check(VERSION, lang, _update_state_path())
+def _schedule_update_gui(root, lang_getter):
+    if _uc is not None:
+        try: _uc.schedule_gui_check(root, VERSION, lang_getter, _update_state_path())
+        except Exception: pass
+def _cli_update_notice_start():
+    try: return _uc.start_cli_notice(VERSION, _update_state_path()) if _uc else None
+    except Exception: return None
+def _cli_update_notice_finish(q, lang="zh-Hant"):
+    if q is not None and _uc is not None:
+        try: _uc.print_cli_notice_if_ready(q, lang)
+        except Exception: pass
 MEDIA_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts", ".m2ts", ".mts",
               ".wmv", ".flv", ".mpg", ".mpeg", ".m4v", ".3gp", ".ogv",
               ".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus",
@@ -2328,6 +2351,8 @@ def cli(argv: list[str]) -> int:
         prog="batch_media.py",
         description=f"{APP_NAME} v{VERSION} 批量影音轉檔（無參數開 GUI）")
     parser.add_argument("--version", action="store_true")
+    parser.add_argument("--check-update", action="store_true",
+                        help="即時檢查有冇新版本（溫和提示，唔強制更新）")
     parser.add_argument("--lang", default="zh-Hant",
                         choices=["zh-Hant", "zh-Hans", "en"],
                         help="介面／預檢／錯誤語言")
@@ -2399,6 +2424,8 @@ def cli(argv: list[str]) -> int:
         print(f"{APP_NAME} v{VERSION}")
         print(ffmpeg_version())
         return 0
+    if args.check_update:
+        return _check_update_cli(lang)
     try:
         if args.list_presets:
             _print_presets(lang); return 0
@@ -2541,6 +2568,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
             "extra_large": "1340x1120"}[prefs["font_size"]]
     root.geometry(_geo)
     root.minsize(960, 640)
+    _schedule_update_gui(root, lambda: lang["cur"])
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
@@ -3587,9 +3615,13 @@ def main(argv: list[str] | None = None) -> int:
     # 直接拖檔案到程式圖示：全部係現存路徑就開 GUI 並加入
     if argv and all(Path(a).exists() for a in argv):
         return run_gui(argv)
+    _q = None if (not argv or "--check-update" in argv or "--version" in argv
+                  or "--help" in argv or "-h" in argv) else _cli_update_notice_start()
     result = cli(argv)
     if result == -1:
         return run_gui()
+    _cli_update_notice_finish(_q, next((argv[i + 1] for i, a in enumerate(argv)
+                                        if a == "--lang" and i + 1 < len(argv)), "zh-Hant"))
     return result
 
 if __name__ == "__main__":

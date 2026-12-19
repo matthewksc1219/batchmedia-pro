@@ -1,0 +1,10 @@
+{
+  "version": "1.2.0",
+  "released": "2026-12-19",
+  "url": "https://github.com/matthewksc1219/batchmedia-pro",
+  "notes": {
+    "zh-Hant": "批量影音工坊 BatchMedia Pro v1.2.0：加入溫和新版本提示（每日最多檢查一次、可稍後提醒或跳過此版、唔強制更新、唔傳用戶資料）。",
+    "zh-Hans": "批量影音工坊 BatchMedia Pro v1.2.0：加入温和新版本提示（每日最多检查一次、可稍后提醒或跳过此版、不强制更新、不传用户资料）。",
+    "en": "批量影音工坊 BatchMedia Pro v1.2.0: gentle update notification (checks at most once a day, snooze or skip a version, never forced, no user data sent)."
+  }
+}
