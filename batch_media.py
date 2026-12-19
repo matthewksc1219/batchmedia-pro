@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""批量影音工坊 BatchMedia Prov1.1.1
+"""批量影音工坊 BatchMedia Pro v1.2.0
 批量將影片檔或音檔轉檔：普通模式一鍵用途預設＋進階模式專業控制。
 引擎：FFmpeg / ffprobe（打包版內置；源碼版自動偵測 tools/、PATH、常見位置）。
 只處理用戶有權轉換的檔案；不破除 DRM／加密保護。
@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "1.1.3"
+VERSION = "1.2.0"
 APP_NAME = "BatchMedia Pro"
 MEDIA_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts", ".m2ts", ".mts",
               ".wmv", ".flv", ".mpg", ".mpeg", ".m4v", ".3gp", ".ogv",
@@ -420,8 +420,11 @@ def search_presets(query: str) -> list[str]:
         return list(PRESETS)
     out = []
     for name, p in PRESETS.items():
+        extra = []
+        for lang_map in globals().get("PRESET_I18N", {}).values():
+            extra += list(lang_map.get(name, ()))
         hay = " ".join([name, p["label"], p["desc"], p["container"],
-                        p["vcodec"], p["acodec"]]).casefold()
+                        p["vcodec"], p["acodec"], *extra]).casefold()
         if q in hay:
             out.append(name)
     return out
@@ -1300,39 +1303,42 @@ def find_duplicates(paths: list[str], mode: str = "sample") -> list[dict]:
                 continue
     return [{"fingerprint": k, "files": v} for k, v in groups.items() if len(v) > 1]
 
-def recommend_preset(info: MediaInfo) -> tuple[str, str]:
-    """按輸入檔案推薦預設，附白話理由。"""
+def recommend_preset(info: MediaInfo, lang: str = "zh-Hant") -> tuple[str, str]:
+    """按輸入檔案推薦預設，附白話理由（繁／簡／英）。"""
+    lang = normalize_lang(lang)
     if info.error:
-        return "universal_mp4", "檔案讀取有問題，先用通用 MP4 試轉"
+        return "universal_mp4", tr(lang, "rec_error")
     if info.is_audio_only:
         if info.acodec in ("flac", "alac", "pcm_s16le", "pcm_s24le"):
-            return "audio_flac", f"來源係無損音訊（{info.acodec}），轉 FLAC 保留音質又慳位"
-        return "audio_mp3", f"純音檔（{info.acodec}），MP3 最通用"
+            return "audio_flac", tr(lang, "rec_lossless_audio", codec=info.acodec)
+        return "audio_mp3", tr(lang, "rec_audio", codec=info.acodec)
     if info.vcodec == "prores":
-        return "prores", "來源係 ProRes 剪輯格式，保留 ProRes 唔損失畫質"
+        return "prores", tr(lang, "rec_prores")
     if info.hdr:
-        return "hevc_small", "偵測到 HDR，HEVC 保留 HDR 資訊兼慳一半空間"
+        return "hevc_small", tr(lang, "rec_hdr")
     if info.interlaced:
-        return "universal_mp4", "偵測到交錯畫面，通用 MP4 加交錯還原會流暢好多（進階模式開）"
+        return "universal_mp4", tr(lang, "rec_interlaced")
     if (info.width or 0) >= 3840:
-        return "hevc_small", f"{info.width}×{info.height} 4K 檔案大，HEVC 慳一半空間畫質差唔多"
+        return "hevc_small", tr(lang, "rec_4k", w=info.width, h=info.height)
     if (info.height or 0) <= 480 and info.size < 50 * 1024 * 1024:
-        return "whatsapp", f"細畫面 {info.width}×{info.height}，WhatsApp 預設傳送最快"
+        return "whatsapp", tr(lang, "rec_small", w=info.width, h=info.height)
     if info.duration and info.size / info.duration > 3_000_000:
-        return "hevc_small", "來源位元率好高，HEVC 可以大幅縮細檔案"
+        return "hevc_small", tr(lang, "rec_high_bitrate")
     if len(info.audio_streams) > 1 or info.subtitle_streams:
-        return "mkv_copy", "有多音軌／字幕，MKV 無損複製原畫原聲保留全部軌道"
-    return "universal_mp4", f"{info.width}×{info.height} {info.vcodec}，通用 MP4 任何裝置都播到"
+        return "mkv_copy", tr(lang, "rec_multi_track")
+    return "universal_mp4", tr(lang, "rec_universal", w=info.width,
+                               h=info.height, codec=info.vcodec)
 
 def preflight(paths: list[str], s: Settings, out_dir: str,
-              check_black_bars: bool = True) -> dict:
+              check_black_bars: bool = True, lang: str = "zh-Hant") -> dict:
+    lang = normalize_lang(lang)
     """轉換前預檢：逐檔估大小/時間/提示、全批總計、磁碟空間、重複檔案。"""
     files = collect_files(paths, recursive=True)
     rows, warnings = [], []
     total_est, total_time = 0, 0.0
     for src, _rel in files:
         info = probe(src)
-        preset, reason = recommend_preset(info)
+        preset, reason = recommend_preset(info, lang)
         row = {"src": src, "name": Path(src).name, "size": info.size,
                "duration": info.duration, "width": info.width,
                "height": info.height, "vcodec": info.vcodec,
@@ -1347,15 +1353,15 @@ def preflight(paths: list[str], s: Settings, out_dir: str,
             total_est += est
             total_time += secs
             if info.interlaced:
-                row["hints"].append("交錯畫面：建議開交錯還原（流暢優先）")
+                row["hints"].append(tr(lang, "hint_interlaced"))
             if info.hdr:
-                row["hints"].append("HDR 來源：電視以外裝置建議開 HDR 轉 SDR")
+                row["hints"].append(tr(lang, "hint_hdr"))
             if check_black_bars and info.video_streams and info.duration >= 1:
                 crop = detect_crop(FFMPEG, src, info.duration)
                 if crop:
                     cw, ch = (int(x) for x in crop.split(":")[:2])
                     if cw < info.width - 8 or ch < info.height - 8:
-                        row["hints"].append(f"偵測到黑邊（有效畫面 {cw}×{ch}）：可開自動去黑邊")
+                        row["hints"].append(tr(lang, "hint_black_bars", w=cw, h=ch))
                         row["black_bars"] = crop
         rows.append(row)
     parallel = max(1, min(4, s.parallel or suggested_parallel()))
@@ -1370,22 +1376,26 @@ def preflight(paths: list[str], s: Settings, out_dir: str,
         free = 0
     space_ok = free == 0 or free > total_est * 1.1
     if not space_ok:
-        warnings.append(f"磁碟空間可能唔夠：需要約 {fmt_size(total_est)}，"
-                        f"輸出位置只剩 {fmt_size(free)}")
+        warnings.append(tr(lang, "warn_space", need=fmt_size(total_est),
+                           free=fmt_size(free)))
     dupes = find_duplicates([r["src"] for r in rows], s.duplicate_check)
     for d in dupes:
-        warnings.append("重複檔案：" + "、".join(Path(f).name for f in d["files"])
-                        + "（建議跳過其中一份）")
+        warnings.append(tr(lang, "warn_dupes",
+                           names="、".join(Path(f).name for f in d["files"])))
     bad = sum(1 for r in rows if r["error"])
-    plain = (f"共 {len(rows)} 個檔案，預計輸出約 {fmt_size(total_est)}，"
-             f"約需 {fmt_duration(wall_time)}"
-             + ("，空間足夠 ✅" if space_ok else "，⚠️ 空間可能唔夠")
-             + (f"，{bad} 個檔案讀取有問題" if bad else "")
-             + (f"，{len(dupes)} 組重複檔案" if dupes else "") + "。")
-    lines = [plain, f"輸出位置可用空間：{fmt_size(free)}（平行 {parallel} 個任務）"]
+    plain = tr(lang, "pf_plain", n=len(rows), size=fmt_size(total_est),
+               time=fmt_duration(wall_time),
+               space=tr(lang, "pf_space_ok" if space_ok else "pf_space_low"),
+               bad=tr(lang, "pf_bad", n=bad) if bad else "",
+               dupes=tr(lang, "pf_dupes", n=len(dupes)) if dupes else "")
+    lines = [plain, tr(lang, "pf_free", free=fmt_size(free), parallel=parallel)]
     for r in rows:
-        lines.append(f"- {r['name']}：{fmt_size(r['size'])} → 約 {fmt_size(r['est_bytes'])}，"
-                     f"約 {fmt_duration(r['est_seconds'])}；推薦 {r['recommended']}（{r['reason']}）"
+        lines.append(tr(lang, "pf_row", name=r["name"],
+                        size=fmt_size(r["size"]),
+                        est=fmt_size(r["est_bytes"]),
+                        time=fmt_duration(r["est_seconds"]),
+                        preset=preset_text(r["recommended"], lang)[0],
+                        reason=r["reason"])
                      + ("；" + "；".join(r["hints"]) if r["hints"] else ""))
     lines += [f"⚠️ {w}" for w in warnings]
     return {"files": rows, "total_est_bytes": total_est,
@@ -1850,10 +1860,446 @@ I18N = {
         preset_hint="Common first; the rest are grouped or one search away"),
 }
 
+# v1.2.0 三語補齊：工具卡／預檢／常見錯誤／無障礙／快捷鍵。
+# 繁體為預設；簡體用簡體字、英文用自然英文，唔係逐字硬譯。
+I18N["zh-Hant"].update(dict(
+    remove_selected="移除選取", retry_failed="重試失敗", clear_done="清除完成",
+    files_count="{n} 個檔案", added_files="已加入 {added} 個檔案（共 {total} 個）",
+    file_frame="① 檔案清單（可拖放檔案入視窗）", preset_frame="② 揀用途（一按即用）",
+    tools_frame="③ 工具（一按即做，唔使識設定）",
+    adv_frame="進階設定（唔用唔使理，普通模式已經夠）",
+    quality_small="細檔案", quality_balanced="平衡", quality_high="高畫質",
+    quality_lossless="無損", overwrite_label="檔案已存在：",
+    overwrite_skip="跳過", overwrite_rename="改名", overwrite_overwrite="覆蓋",
+    open_output="開啟輸出資料夾", helper_preflight="🔍 轉換前預檢（幾大／幾耐／夠唔夠位）",
+    helper_recommend="💡 智能推薦用途", helper_preview="👀 試轉 10 秒預覽",
+    helper_history="🕘 歷史紀錄", parallel_hint="平行任務智能建議：{n} 個（按 CPU 核心）",
+    tool_group_edit="✂️ 剪輯加工", tool_group_image_audio="🖼️ 圖片與音軌",
+    col_name="檔名", col_duration="時長", col_info="解析度 / 編碼",
+    col_size="大小", col_status="狀態", col_progress="進度",
+    a11y="♿ 無障礙", a11y_title="無障礙設定", font_size="介面字體大小",
+    font_standard="標準", font_large="大字", font_extra_large="特大字",
+    high_contrast="高對比主題（黑底白字黃掣）", shortcuts="鍵盤快捷鍵",
+    shortcuts_hint="唔用滑鼠都做到主要操作；設定會自動記住，下次開啟照用。",
+    close="關閉", preflight_title="轉換前預檢", preflight_running="預檢中…",
+    history_title="歷史紀錄（最近批量任務）",
+    preset_chosen="用途：{label} — {desc}",
+    recommend_status="💡 推薦「{label}」：{reason}",
+    tool_running="工具執行中：{label}…", tool_done="{label}完成：{n} 個輸出 → {out}",
+    tool_failed="{label}失敗：{error}",
+    pf_plain="共 {n} 個檔案，預計輸出約 {size}，約需 {time}{space}{bad}{dupes}。",
+    pf_space_ok="，空間足夠 ✅", pf_space_low="，⚠️ 空間可能唔夠",
+    pf_bad="，{n} 個檔案讀取有問題", pf_dupes="，{n} 組重複檔案",
+    pf_free="輸出位置可用空間：{free}（平行 {parallel} 個任務）",
+    pf_row="- {name}：{size} → 約 {est}，約 {time}；推薦 {preset}（{reason}）",
+    hint_interlaced="交錯畫面：建議開交錯還原（流暢優先）",
+    hint_hdr="HDR 來源：電視以外裝置建議開 HDR 轉 SDR",
+    hint_black_bars="偵測到黑邊（有效畫面 {w}×{h}）：可開自動去黑邊",
+    warn_space="磁碟空間可能唔夠：需要約 {need}，輸出位置只剩 {free}",
+    warn_dupes="重複檔案：{names}（建議跳過其中一份）",
+    rec_error="檔案讀取有問題，先用通用 MP4 試轉",
+    rec_lossless_audio="來源係無損音訊（{codec}），轉 FLAC 保留音質又慳位",
+    rec_audio="純音檔（{codec}），MP3 最通用",
+    rec_prores="來源係 ProRes 剪輯格式，保留 ProRes 唔損失畫質",
+    rec_hdr="偵測到 HDR，HEVC 保留 HDR 資訊兼慳一半空間",
+    rec_interlaced="偵測到交錯畫面，通用 MP4 加交錯還原會流暢好多（進階模式開）",
+    rec_4k="{w}×{h} 4K 檔案大，HEVC 慳一半空間畫質差唔多",
+    rec_small="細畫面 {w}×{h}，WhatsApp 預設傳送最快",
+    rec_high_bitrate="來源位元率好高，HEVC 可以大幅縮細檔案",
+    rec_multi_track="有多音軌／字幕，MKV 無損複製原畫原聲保留全部軌道",
+    rec_universal="{w}×{h} {codec}，通用 MP4 任何裝置都播到",
+    err_title="出咗問題", err_settings="設定錯誤", err_no_files_title="未有檔案",
+    err_engine="搵唔到 FFmpeg 引擎。打包版已內置引擎；源碼版請安裝 FFmpeg，或將 ffmpeg／ffprobe 放喺程式同目錄嘅 tools 資料夾。",
+    err_no_files="請先加入檔案。", err_no_media="搵唔到影音檔案，請檢查檔案格式同路徑。",
+    err_unknown_preset="未知用途預設，請重新揀一個用途。",
+    err_unknown_tool="未知工具，請重新揀一個工具。",
+    err_merge_min="合併至少需要 2 個檔案。",
+    err_speed_range="變速範圍係 0.5x–2x，請改返範圍內嘅數值。",
+    err_watermark="請先揀水印／Logo 圖檔。",
+    err_no_video="來源冇影片軌，呢個工具用唔到。",
+    err_no_audio="來源冇音軌，呢個工具用唔到。",
+    err_all_silence="全段都係靜音，冇內容可保留。",
+    err_encoder="本機 FFmpeg 未包含所需編碼器，請揀第二個編碼或更新 FFmpeg。",
+    err_bad_time="時間格式唔啱，可用 90、1:30 或 00:01:30。",
+    err_custom_input="自訂參數唔可以包含 -i（安全限制）。",
+    err_bad_number="進階設定數值唔啱，請檢查後再試。",
+    err_not_found="搵唔到檔案，可能已被移動或刪除。",
+    err_permission="冇權限讀寫呢個位置，請揀第二個輸出資料夾。",
+    err_disk="磁碟空間唔夠，請清理空間或揀第二個輸出資料夾。",
+    err_generic="操作失敗：{detail}",
+    sc_add_files="加入檔案", sc_add_folder="加入資料夾", sc_start="開始轉檔",
+    sc_pause="暫停／繼續", sc_cancel="取消轉檔", sc_search="搜尋用途",
+    sc_normal="普通模式", sc_advanced="進階模式", sc_font_up="字體加大",
+    sc_font_down="字體減小", sc_remove="移除選取檔案", sc_help="快捷鍵說明",
+    sc_a11y="無障礙設定",
+))
+I18N["zh-Hans"].update(dict(
+    remove_selected="移除所选", retry_failed="重试失败", clear_done="清除完成",
+    files_count="{n} 个文件", added_files="已添加 {added} 个文件（共 {total} 个）",
+    file_frame="① 文件清单（可拖放文件到窗口）", preset_frame="② 选用途（一按即用）",
+    tools_frame="③ 工具（一按即做，不用懂设置）",
+    adv_frame="进阶设置（不用不用理，普通模式已经够）",
+    quality_small="小文件", quality_balanced="平衡", quality_high="高画质",
+    quality_lossless="无损", overwrite_label="文件已存在：",
+    overwrite_skip="跳过", overwrite_rename="改名", overwrite_overwrite="覆盖",
+    open_output="打开输出文件夹", helper_preflight="🔍 转换前预检（多大／多久／够不够位）",
+    helper_recommend="💡 智能推荐用途", helper_preview="👀 试转 10 秒预览",
+    helper_history="🕘 历史记录", parallel_hint="平行任务智能建议：{n} 个（按 CPU 核心）",
+    tool_group_edit="✂️ 剪辑加工", tool_group_image_audio="🖼️ 图片与音轨",
+    col_name="文件名", col_duration="时长", col_info="分辨率 / 编码",
+    col_size="大小", col_status="状态", col_progress="进度",
+    a11y="♿ 无障碍", a11y_title="无障碍设置", font_size="界面字体大小",
+    font_standard="标准", font_large="大字", font_extra_large="特大字",
+    high_contrast="高对比主题（黑底白字黄按钮）", shortcuts="键盘快捷键",
+    shortcuts_hint="不用鼠标也能完成主要操作；设置会自动记住，下次打开照用。",
+    close="关闭", preflight_title="转换前预检", preflight_running="预检中…",
+    history_title="历史记录（最近批量任务）",
+    preset_chosen="用途：{label} — {desc}",
+    recommend_status="💡 推荐「{label}」：{reason}",
+    tool_running="工具执行中：{label}…", tool_done="{label}完成：{n} 个输出 → {out}",
+    tool_failed="{label}失败：{error}",
+    pf_plain="共 {n} 个文件，预计输出约 {size}，约需 {time}{space}{bad}{dupes}。",
+    pf_space_ok="，空间足够 ✅", pf_space_low="，⚠️ 空间可能不够",
+    pf_bad="，{n} 个文件读取有问题", pf_dupes="，{n} 组重复文件",
+    pf_free="输出位置可用空间：{free}（平行 {parallel} 个任务）",
+    pf_row="- {name}：{size} → 约 {est}，约 {time}；推荐 {preset}（{reason}）",
+    hint_interlaced="交错画面：建议开交错还原（流畅优先）",
+    hint_hdr="HDR 来源：电视以外设备建议开 HDR 转 SDR",
+    hint_black_bars="检测到黑边（有效画面 {w}×{h}）：可开自动去黑边",
+    warn_space="磁盘空间可能不够：需要约 {need}，输出位置只剩 {free}",
+    warn_dupes="重复文件：{names}（建议跳过其中一份）",
+    rec_error="文件读取有问题，先用通用 MP4 试转",
+    rec_lossless_audio="来源是无损音频（{codec}），转 FLAC 保留音质又省位",
+    rec_audio="纯音频（{codec}），MP3 最通用",
+    rec_prores="来源是 ProRes 剪辑格式，保留 ProRes 不损失画质",
+    rec_hdr="检测到 HDR，HEVC 保留 HDR 信息兼省一半空间",
+    rec_interlaced="检测到交错画面，通用 MP4 加交错还原会流畅很多（进阶模式开）",
+    rec_4k="{w}×{h} 4K 文件大，HEVC 省一半空间画质差不多",
+    rec_small="小画面 {w}×{h}，WhatsApp 预设传送最快",
+    rec_high_bitrate="来源比特率很高，HEVC 可以大幅缩小文件",
+    rec_multi_track="有多音轨／字幕，MKV 无损复制原画原声保留全部轨道",
+    rec_universal="{w}×{h} {codec}，通用 MP4 任何设备都能播",
+    err_title="出了问题", err_settings="设置错误", err_no_files_title="未有文件",
+    err_engine="找不到 FFmpeg 引擎。打包版已内置引擎；源码版请安装 FFmpeg，或将 ffmpeg／ffprobe 放到程序同目录的 tools 文件夹。",
+    err_no_files="请先添加文件。", err_no_media="找不到影音文件，请检查文件格式和路径。",
+    err_unknown_preset="未知用途预设，请重新选一个用途。",
+    err_unknown_tool="未知工具，请重新选一个工具。",
+    err_merge_min="合并至少需要 2 个文件。",
+    err_speed_range="变速范围是 0.5x–2x，请改回范围内的数值。",
+    err_watermark="请先选水印／Logo 图片。",
+    err_no_video="来源没有视频轨，这个工具用不了。",
+    err_no_audio="来源没有音轨，这个工具用不了。",
+    err_all_silence="全段都是静音，没有内容可保留。",
+    err_encoder="本机 FFmpeg 未包含所需编码器，请选第二个编码或更新 FFmpeg。",
+    err_bad_time="时间格式不对，可用 90、1:30 或 00:01:30。",
+    err_custom_input="自定义参数不可以包含 -i（安全限制）。",
+    err_bad_number="进阶设置数值不对，请检查后再试。",
+    err_not_found="找不到文件，可能已被移动或删除。",
+    err_permission="没有权限读写这个位置，请选第二个输出文件夹。",
+    err_disk="磁盘空间不够，请清理空间或选第二个输出文件夹。",
+    err_generic="操作失败：{detail}",
+    sc_add_files="添加文件", sc_add_folder="添加文件夹", sc_start="开始转档",
+    sc_pause="暂停／继续", sc_cancel="取消转档", sc_search="搜索用途",
+    sc_normal="普通模式", sc_advanced="进阶模式", sc_font_up="字体加大",
+    sc_font_down="字体减小", sc_remove="移除所选文件", sc_help="快捷键说明",
+    sc_a11y="无障碍设置",
+))
+I18N["en"].update(dict(
+    remove_selected="Remove selected", retry_failed="Retry failed",
+    clear_done="Clear finished", files_count="{n} files",
+    added_files="Added {added} files ({total} total)",
+    file_frame="① Files (drag & drop into the window)",
+    preset_frame="② Choose a purpose (one click)",
+    tools_frame="③ Tools (one click, no settings needed)",
+    adv_frame="Advanced settings (optional — Normal mode is enough)",
+    quality_small="Small file", quality_balanced="Balanced",
+    quality_high="High quality", quality_lossless="Lossless",
+    overwrite_label="If file exists:", overwrite_skip="Skip",
+    overwrite_rename="Rename", overwrite_overwrite="Overwrite",
+    open_output="Open output folder",
+    helper_preflight="🔍 Preflight (size / time / free space)",
+    helper_recommend="💡 Recommend a preset", helper_preview="👀 10s trial preview",
+    helper_history="🕘 History",
+    parallel_hint="Suggested parallel jobs: {n} (by CPU cores)",
+    tool_group_edit="✂️ Edit", tool_group_image_audio="🖼️ Image & audio tracks",
+    col_name="File name", col_duration="Duration", col_info="Resolution / codec",
+    col_size="Size", col_status="Status", col_progress="Progress",
+    a11y="♿ Accessibility", a11y_title="Accessibility settings",
+    font_size="Interface font size", font_standard="Standard",
+    font_large="Large", font_extra_large="Extra large",
+    high_contrast="High-contrast theme (black / white / yellow)",
+    shortcuts="Keyboard shortcuts",
+    shortcuts_hint="Main actions work without a mouse. Settings are remembered.",
+    close="Close", preflight_title="Preflight check",
+    preflight_running="Checking…", history_title="History (recent batches)",
+    preset_chosen="Preset: {label} — {desc}",
+    recommend_status="💡 Recommended “{label}”: {reason}",
+    tool_running="Running tool: {label}…",
+    tool_done="{label} done: {n} outputs → {out}",
+    tool_failed="{label} failed: {error}",
+    pf_plain="{n} files, estimated output {size}, about {time}{space}{bad}{dupes}.",
+    pf_space_ok=", enough free space ✅", pf_space_low=", ⚠️ may not fit",
+    pf_bad=", {n} unreadable", pf_dupes=", {n} duplicate sets",
+    pf_free="Free space at output: {free} ({parallel} parallel jobs)",
+    pf_row="- {name}: {size} → about {est}, about {time}; recommended {preset} ({reason})",
+    hint_interlaced="Interlaced video: enable deinterlacing for smoother playback",
+    hint_hdr="HDR source: enable HDR→SDR for non-TV devices",
+    hint_black_bars="Black bars detected (active picture {w}×{h}): auto-crop can remove them",
+    warn_space="May not fit: needs about {need}, only {free} free at output",
+    warn_dupes="Duplicate files: {names} (skip one copy)",
+    rec_error="This file could not be read; try Universal MP4 first",
+    rec_lossless_audio="Lossless audio source ({codec}); FLAC keeps quality and saves space",
+    rec_audio="Audio only ({codec}); MP3 is the most compatible",
+    rec_prores="ProRes editing source; keep ProRes to avoid quality loss",
+    rec_hdr="HDR detected; HEVC keeps HDR and halves the size",
+    rec_interlaced="Interlaced video; Universal MP4 with deinterlacing will play much smoother (Advanced)",
+    rec_4k="{w}×{h} 4K is large; HEVC halves the size at similar quality",
+    rec_small="Small picture {w}×{h}; the WhatsApp preset sends fastest",
+    rec_high_bitrate="Very high source bitrate; HEVC can shrink this a lot",
+    rec_multi_track="Multiple audio/subtitle tracks; MKV lossless copy keeps every track",
+    rec_universal="{w}×{h} {codec}; Universal MP4 plays on any device",
+    err_title="Something went wrong", err_settings="Settings error",
+    err_no_files_title="No files yet",
+    err_engine="FFmpeg engine not found. The packaged build includes it; for the source build, install FFmpeg or put ffmpeg/ffprobe in the tools folder next to the app.",
+    err_no_files="Please add files first.",
+    err_no_media="No media files found — check the formats and paths.",
+    err_unknown_preset="Unknown preset — please choose another purpose.",
+    err_unknown_tool="Unknown tool — please choose another tool.",
+    err_merge_min="Merging needs at least 2 files.",
+    err_speed_range="Speed must be between 0.5x and 2x.",
+    err_watermark="Please choose a watermark / logo image first.",
+    err_no_video="The source has no video track, so this tool cannot run.",
+    err_no_audio="The source has no audio track, so this tool cannot run.",
+    err_all_silence="The whole file is silent; there is nothing to keep.",
+    err_encoder="This FFmpeg build lacks the required encoder — pick another codec or update FFmpeg.",
+    err_bad_time="Invalid time format — use 90, 1:30 or 00:01:30.",
+    err_custom_input="Custom arguments must not contain -i (safety limit).",
+    err_bad_number="An advanced setting has an invalid number — please check it.",
+    err_not_found="File not found — it may have been moved or deleted.",
+    err_permission="No permission to read/write there — choose another output folder.",
+    err_disk="Not enough disk space — free up space or choose another output folder.",
+    err_generic="Operation failed: {detail}",
+    sc_add_files="Add files", sc_add_folder="Add folder", sc_start="Start converting",
+    sc_pause="Pause / resume", sc_cancel="Cancel conversion",
+    sc_search="Search presets", sc_normal="Normal mode",
+    sc_advanced="Advanced mode", sc_font_up="Larger font",
+    sc_font_down="Smaller font", sc_remove="Remove selected files",
+    sc_help="Shortcut help", sc_a11y="Accessibility settings",
+))
+
+# 用途卡／工具卡三語（繁體用 PRESETS/TOOLS 原文，簡英在此）
+PRESET_I18N = {
+    "zh-Hans": {
+        "universal_mp4": ("通用 MP4", "任何设备都能播 · H.264"),
+        "phone": ("手机", "720p 小文件 · H.264"),
+        "whatsapp": ("WhatsApp 小文件", "480p 传送快"),
+        "youtube": ("YouTube 上传", "高画质 H.264"),
+        "tv": ("电视 / 电视盒", "1080p H.264"),
+        "hevc_small": ("HEVC 小文件", "省一半空间 · H.265"),
+        "av1": ("AV1 最小", "最新编码 · 慢但小"),
+        "webm": ("网页 WebM", "VP9 + Opus"),
+        "prores": ("剪辑 ProRes", "Final Cut / Premiere"),
+        "dnxhr": ("剪辑 DNxHR", "Premiere / Avid"),
+        "mkv_copy": ("收藏 MKV 无损", "原画原声复制 · 最快"),
+        "extract_mp3": ("只抽音频 MP3", "由视频抽声"),
+        "extract_aac": ("只抽音频 AAC", "由视频抽声"),
+        "extract_flac": ("只抽音频 FLAC", "无损抽声"),
+        "extract_wav": ("只抽音频 WAV", "无损抽声"),
+        "extract_opus": ("只抽音频 Opus", "小文件高音质"),
+        "audio_mp3": ("音频转 MP3", "批量音乐转档"),
+        "audio_flac": ("音频转 FLAC", "无损收藏"),
+        "audio_aac": ("音频转 AAC", "iPhone / Apple"),
+        "audio_opus": ("音频转 Opus", "最小高音质"),
+        "audio_wav": ("音频转 WAV", "无损 PCM"),
+    },
+    "en": {
+        "universal_mp4": ("Universal MP4", "Plays anywhere · H.264"),
+        "phone": ("Phone", "720p small file · H.264"),
+        "whatsapp": ("WhatsApp small", "480p, sends fast"),
+        "youtube": ("YouTube upload", "High quality H.264"),
+        "tv": ("TV / TV box", "1080p H.264"),
+        "hevc_small": ("HEVC small", "Half the size · H.265"),
+        "av1": ("AV1 smallest", "Newest codec · slow but tiny"),
+        "webm": ("Web WebM", "VP9 + Opus"),
+        "prores": ("Edit ProRes", "Final Cut / Premiere"),
+        "dnxhr": ("Edit DNxHR", "Premiere / Avid"),
+        "mkv_copy": ("Archive MKV lossless", "Stream copy · fastest"),
+        "extract_mp3": ("Extract MP3", "Audio from video"),
+        "extract_aac": ("Extract AAC", "Audio from video"),
+        "extract_flac": ("Extract FLAC", "Lossless audio"),
+        "extract_wav": ("Extract WAV", "Lossless audio"),
+        "extract_opus": ("Extract Opus", "Small, high quality"),
+        "audio_mp3": ("Audio to MP3", "Batch music convert"),
+        "audio_flac": ("Audio to FLAC", "Lossless archive"),
+        "audio_aac": ("Audio to AAC", "iPhone / Apple"),
+        "audio_opus": ("Audio to Opus", "Smallest, high quality"),
+        "audio_wav": ("Audio to WAV", "Lossless PCM"),
+    },
+}
+TOOL_I18N = {
+    "zh-Hans": {
+        "gif": ("视频转 GIF", "调色板两遍 · 动图"),
+        "contact_sheet": ("缩图联系表", "抽帧一览全片"),
+        "merge": ("合并多个文件", "同格式无损／自动统一"),
+        "split": ("分割视频", "按时间段切开"),
+        "silence": ("去静音段", "剪走无声位"),
+        "speed": ("变速", "0.5x–2x 音画同步"),
+        "watermark": ("加水印／Logo", "位置透明度可调"),
+        "audio_tracks": ("音轨分轨导出", "每条音轨一个档"),
+    },
+    "en": {
+        "gif": ("Video to GIF", "Two-pass palette · animated"),
+        "contact_sheet": ("Contact sheet", "Frames at a glance"),
+        "merge": ("Merge files", "Lossless if same format"),
+        "split": ("Split video", "Cut by time segment"),
+        "silence": ("Remove silence", "Trim silent parts"),
+        "speed": ("Change speed", "0.5x–2x, audio in sync"),
+        "watermark": ("Watermark / logo", "Position & opacity"),
+        "audio_tracks": ("Export audio tracks", "One file per track"),
+    },
+}
+TOOL_GROUP_KEYS = ["tool_group_edit", "tool_group_image_audio"]
+LANGS = ("zh-Hant", "zh-Hans", "en")
+
+def normalize_lang(lang: str | None) -> str:
+    aliases = {"zh": "zh-Hant", "zh-TW": "zh-Hant", "zh-HK": "zh-Hant",
+               "zh-CN": "zh-Hans", "hans": "zh-Hans", "hant": "zh-Hant"}
+    lang = aliases.get(lang or "", lang or "zh-Hant")
+    return lang if lang in LANGS else "zh-Hant"
+
+def tr(lang: str, key: str, **fmt) -> str:
+    text = I18N[normalize_lang(lang)].get(key) or I18N["zh-Hant"].get(key, key)
+    return text.format(**fmt) if fmt else text
+
+def preset_text(name: str, lang: str = "zh-Hant") -> tuple[str, str]:
+    lang = normalize_lang(lang)
+    if lang in PRESET_I18N and name in PRESET_I18N[lang]:
+        return PRESET_I18N[lang][name]
+    p = PRESETS[name]
+    return p["label"], p["desc"]
+
+def tool_text(name: str, lang: str = "zh-Hant") -> tuple[str, str]:
+    lang = normalize_lang(lang)
+    if lang in TOOL_I18N and name in TOOL_I18N[lang]:
+        return TOOL_I18N[lang][name]
+    t = TOOLS[name]
+    return t["label"], t["desc"]
+
+_ERROR_RULES = [
+    ("err_engine", ("搵唔到 FFmpeg", "FFmpeg 引擎", "ffmpeg not found")),
+    ("err_merge_min", ("合併至少需要 2", "at least 2")),
+    ("err_speed_range", ("變速範圍", "0.5x")),
+    ("err_watermark", ("水印", "watermark")),
+    ("err_no_video", ("冇影片軌", "no video")),
+    ("err_no_audio", ("冇音軌", "no audio")),
+    ("err_all_silence", ("全段都係靜音", "all silence")),
+    ("err_encoder", ("未包含", "編碼器", "encoder")),
+    ("err_bad_time", ("時間格式", "time format")),
+    ("err_custom_input", ("-i（安全", "-i (safety")),
+    ("err_bad_number", ("數值唔啱", "invalid number")),
+    ("err_unknown_preset", ("未知預設", "unknown preset")),
+    ("err_unknown_tool", ("未知工具", "unknown tool")),
+    ("err_no_media", ("搵唔到影音", "no media")),
+    ("err_no_files", ("請先加入檔案", "add files first")),
+    ("err_not_found", ("No such file", "FileNotFound", "找不到檔案", "搵唔到檔案")),
+    ("err_permission", ("Permission denied", "權限", "permission")),
+    ("err_disk", ("No space left", "空間唔夠", "disk full")),
+]
+
+def friendly_error(exc: object, lang: str = "zh-Hant") -> str:
+    """常見錯誤轉三語白話；唔識嘅保留原文細節，唔扮識。"""
+    detail = str(exc).strip()
+    low = detail.casefold()
+    for key, needles in _ERROR_RULES:
+        if any(n.casefold() in low for n in needles):
+            return tr(lang, key)
+    return tr(lang, "err_generic", detail=detail) if detail else tr(lang, "err_title")
+
+# ---------------------------------------------------------------- 無障礙
+FONT_SCALES = {"standard": 1.0, "large": 1.18, "extra_large": 1.38}
+THEMES = {
+    "normal": dict(bg="#f2f2f2", surface="#ffffff", fg="#1a1a1a",
+                   muted="#555555", accent="#0b6e5d", on_accent="#ffffff",
+                   button_bg="#e8e8e8", focus="#0b6e5d"),
+    "high_contrast": dict(bg="#000000", surface="#000000", fg="#ffffff",
+                          muted="#ffff00", accent="#ffff00",
+                          on_accent="#000000", button_bg="#000000",
+                          focus="#ffff00"),
+}
+SHORTCUTS = [
+    ("Ctrl+O", "sc_add_files"), ("Ctrl+Shift+O", "sc_add_folder"),
+    ("Ctrl+Enter", "sc_start"), ("Ctrl+P", "sc_pause"),
+    ("Esc", "sc_cancel"), ("Ctrl+F", "sc_search"),
+    ("Ctrl+1", "sc_normal"), ("Ctrl+2", "sc_advanced"),
+    ("Ctrl++", "sc_font_up"), ("Ctrl+-", "sc_font_down"),
+    ("Delete", "sc_remove"), ("F1", "sc_help"), ("Ctrl+,", "sc_a11y"),
+]
+DEFAULT_UI_PREFS = dict(lang="zh-Hant", mode="normal",
+                        font_size="standard", high_contrast=False)
+
+def ui_prefs_path() -> Path:
+    override = os.environ.get("BATCHMEDIA_UI_PREFS")
+    if override:
+        return Path(override)
+    return Path.home() / ".batchmedia_pro" / "ui.json"
+
+def load_ui_prefs() -> dict:
+    prefs = dict(DEFAULT_UI_PREFS)
+    try:
+        data = json.loads(ui_prefs_path().read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            prefs.update({k: v for k, v in data.items() if k in prefs})
+    except Exception:
+        pass
+    prefs["lang"] = normalize_lang(str(prefs["lang"]))
+    if prefs["mode"] not in ("normal", "advanced"):
+        prefs["mode"] = "normal"
+    if prefs["font_size"] not in FONT_SCALES:
+        prefs["font_size"] = "standard"
+    prefs["high_contrast"] = bool(prefs["high_contrast"])
+    return prefs
+
+def save_ui_prefs(prefs: dict) -> dict:
+    clean = dict(DEFAULT_UI_PREFS)
+    clean.update({k: v for k, v in (prefs or {}).items() if k in clean})
+    clean["lang"] = normalize_lang(str(clean["lang"]))
+    if clean["mode"] not in ("normal", "advanced"):
+        clean["mode"] = "normal"
+    if clean["font_size"] not in FONT_SCALES:
+        clean["font_size"] = "standard"
+    clean["high_contrast"] = bool(clean["high_contrast"])
+    try:
+        path = ui_prefs_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(clean, ensure_ascii=False, indent=1),
+                        encoding="utf-8")
+    except Exception:
+        pass
+    return clean
+
+def scaled_font_size(base: float, font_size: str) -> int:
+    return max(8, round(base * FONT_SCALES.get(font_size, 1.0)))
+
+def _luminance(hex_color: str) -> float:
+    h = hex_color.lstrip("#")
+    rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    rgb = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+           for c in rgb]
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+def contrast_ratio(fg: str, bg: str) -> float:
+    """WCAG 對比度（1–21），驗高對比主題用。"""
+    hi, lo = sorted((_luminance(fg), _luminance(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+def shortcuts_text(lang: str = "zh-Hant") -> str:
+    return "\n".join(f"{keys:<14} {tr(lang, key)}" for keys, key in SHORTCUTS)
+
 # ---------------------------------------------------------------- CLI
-def _print_presets() -> None:
+def _print_presets(lang: str = "zh-Hant") -> None:
     for name, p in PRESETS.items():
-        print(f"{name:16s} {p['icon']} {p['label']} — {p['desc']} "
+        label, desc = preset_text(name, lang)
+        print(f"{name:16s} {p['icon']} {label} — {desc} "
               f"[{p['container']}/{p['vcodec']}+{p['acodec']}]")
 
 def _print_codecs() -> None:
@@ -1882,6 +2328,11 @@ def cli(argv: list[str]) -> int:
         prog="batch_media.py",
         description=f"{APP_NAME} v{VERSION} 批量影音轉檔（無參數開 GUI）")
     parser.add_argument("--version", action="store_true")
+    parser.add_argument("--lang", default="zh-Hant",
+                        choices=["zh-Hant", "zh-Hans", "en"],
+                        help="介面／預檢／錯誤語言")
+    parser.add_argument("--shortcuts", action="store_true",
+                        help="顯示鍵盤快捷鍵說明")
     parser.add_argument("--list-presets", action="store_true")
     parser.add_argument("--list-codecs", action="store_true")
     parser.add_argument("--probe", metavar="檔案")
@@ -1941,13 +2392,16 @@ def cli(argv: list[str]) -> int:
     hp = sub.add_parser("history", help="最近批量任務紀錄")
     hp.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
+    lang = normalize_lang(args.lang)
+    if args.shortcuts:
+        print(tr(lang, "shortcuts")); print(shortcuts_text(lang)); return 0
     if args.version:
         print(f"{APP_NAME} v{VERSION}")
         print(ffmpeg_version())
         return 0
     try:
         if args.list_presets:
-            _print_presets(); return 0
+            _print_presets(lang); return 0
         if args.list_codecs:
             _print_codecs(); return 0
         if args.probe:
@@ -1955,7 +2409,7 @@ def cli(argv: list[str]) -> int:
             print(json.dumps(asdict(info), ensure_ascii=False, indent=1))
             return 0 if not info.error else 1
     except RuntimeError as exc:
-        print(f"錯誤：{exc}", file=sys.stderr); return 2
+        print(friendly_error(exc, lang), file=sys.stderr); return 2
     if args.cmd == "history":
         for e in load_history(args.limit):
             print(f"{e.get('time','')} [{e.get('tool','convert')}] "
@@ -1968,7 +2422,7 @@ def cli(argv: list[str]) -> int:
                  "audio-tracks": "audio_tracks"}
     if args.cmd in tool_cmds or args.cmd == "preview":
         if not args.inputs:
-            print("錯誤：請提供檔案", file=sys.stderr); return 2
+            print(tr(lang, "err_no_files"), file=sys.stderr); return 2
         try:
             s = settings_from_preset(args.preset)
             s.speed_factor = args.factor
@@ -1993,14 +2447,14 @@ def cli(argv: list[str]) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=1, default=str))
             return 0
         except (RuntimeError, ValueError) as exc:
-            print(f"錯誤：{exc}", file=sys.stderr); return 2
+            print(friendly_error(exc, lang), file=sys.stderr); return 2
     if args.cmd in ("convert", "watch"):
         if not args.inputs:
-            print("錯誤：請提供檔案或資料夾", file=sys.stderr); return 2
+            print(tr(lang, "err_no_files"), file=sys.stderr); return 2
         try:
             s = settings_from_preset(args.preset)
         except ValueError as exc:
-            print(f"錯誤：{exc}", file=sys.stderr); return 2
+            print(friendly_error(exc, lang), file=sys.stderr); return 2
         s.parallel = max(1, min(4, args.parallel))
         s.overwrite, s.quality = args.overwrite, args.quality
         s.keep_structure, s.name_template = args.keep_structure, args.name_template
@@ -2029,9 +2483,9 @@ def cli(argv: list[str]) -> int:
                 return 0
             files = collect_files(args.inputs, args.recursive)
             if not files:
-                print("錯誤：搵唔到影音檔案", file=sys.stderr); return 2
+                print(tr(lang, "err_no_media"), file=sys.stderr); return 2
             if args.dry_run:
-                pf = preflight(args.inputs, s, out_dir)
+                pf = preflight(args.inputs, s, out_dir, lang=lang)
                 print(pf["report"])
                 return 0 if pf["space_ok"] else 1
             if args.skip_duplicates:
@@ -2053,7 +2507,7 @@ def cli(argv: list[str]) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=1))
             return 0 if report["failed"] == 0 else 1
         except RuntimeError as exc:
-            print(f"錯誤：{exc}", file=sys.stderr); return 2
+            print(friendly_error(exc, lang), file=sys.stderr); return 2
         except KeyboardInterrupt:
             print("\n已停止"); return 130
     return -1  # 無 CLI 指令 -> 開 GUI
@@ -2063,31 +2517,109 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
-    lang = {"cur": "zh-Hant"}
-    def T(key):
-        return I18N[lang["cur"]].get(key, key)
+    prefs = load_ui_prefs()
+    lang = {"cur": prefs["lang"]}
+    def T(key, **fmt):
+        return tr(lang["cur"], key, **fmt)
+    dyn_i18n: list[tuple[str, object]] = []   # (key, widget) 跟語言更新
+    font_reg: list[tuple[object, float, bool]] = []
+    ui_refs: dict = {}
+    def reg(widget, key):
+        dyn_i18n.append((key, widget)); return widget
+    def reg_font(widget, base, bold=False):
+        font_reg.append((widget, base, bold)); return widget
+    def FS(base, bold=False):
+        return ("", scaled_font_size(base, prefs["font_size"]),
+                "bold" if bold else "normal")
+    def save_prefs():
+        prefs["lang"] = lang["cur"]
+        save_ui_prefs(prefs)
 
     root = tk.Tk()
     root.title(f"批量影音工坊 {APP_NAME} v{VERSION}")
-    root.geometry("1180x980")
+    _geo = {"standard": "1180x980", "large": "1260x1060",
+            "extra_large": "1340x1120"}[prefs["font_size"]]
+    root.geometry(_geo)
     root.minsize(960, 640)
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
     except tk.TclError:
         pass
-    style.configure("Big.TButton", font=("", 13, "bold"), padding=10)
-    style.configure("Card.TButton", font=("", 11), padding=8)
-    style.configure("CardOn.TButton", font=("", 11, "bold"), padding=8,
-                    background="#0b6e5d", foreground="white")
-    style.configure("CardBig.TButton", font=("", 12), padding=10)
-    style.configure("CardBigOn.TButton", font=("", 12, "bold"), padding=10,
-                    background="#0b6e5d", foreground="white")
-    style.configure("Group.TButton", font=("", 11), padding=(10, 6))
-    style.configure("GroupOn.TButton", font=("", 11, "bold"), padding=(10, 6),
-                    background="#0b6e5d", foreground="white")
-    style.configure("Title.TLabel", font=("", 17, "bold"))
-    style.configure("Sub.TLabel", font=("", 10), foreground="#555555")
+    def apply_appearance():
+        """字體三檔 + 高對比主題，一次過套用到全部 ttk 樣式同已登記控件。"""
+        th = THEMES["high_contrast" if prefs["high_contrast"] else "normal"]
+        fs = prefs["font_size"]
+        def f(base, bold=False):
+            return ("", scaled_font_size(base, fs), "bold" if bold else "normal")
+        root.configure(background=th["bg"])
+        style.configure(".", font=f(11), background=th["bg"],
+                        foreground=th["fg"], fieldbackground=th["surface"])
+        style.configure("TFrame", background=th["bg"])
+        style.configure("TLabelframe", background=th["bg"], foreground=th["fg"])
+        style.configure("TLabelframe.Label", font=f(11, True),
+                        background=th["bg"], foreground=th["fg"])
+        style.configure("TLabel", font=f(11), background=th["bg"],
+                        foreground=th["fg"])
+        style.configure("TButton", font=f(11), background=th["button_bg"],
+                        foreground=th["fg"], padding=(10, 6))
+        style.configure("TCheckbutton", font=f(11), background=th["bg"],
+                        foreground=th["fg"])
+        style.configure("TRadiobutton", font=f(11), background=th["bg"],
+                        foreground=th["fg"])
+        style.configure("TEntry", font=f(11), fieldbackground=th["surface"],
+                        foreground=th["fg"])
+        style.configure("TCombobox", font=f(11), fieldbackground=th["surface"],
+                        foreground=th["fg"], background=th["button_bg"],
+                        arrowcolor=th["fg"], selectbackground=th["accent"],
+                        selectforeground=th["on_accent"])
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", th["surface"])],
+                  foreground=[("readonly", th["fg"])],
+                  selectbackground=[("readonly", th["surface"])],
+                  selectforeground=[("readonly", th["fg"])])
+        style.configure("Treeview", font=f(10), background=th["surface"],
+                        foreground=th["fg"], fieldbackground=th["surface"],
+                        rowheight=scaled_font_size(20, fs))
+        style.configure("Treeview.Heading", font=f(10, True),
+                        background=th["button_bg"], foreground=th["fg"])
+        style.configure("Big.TButton", font=f(13, True), padding=8)
+        style.configure("Card.TButton", font=f(11), padding=8)
+        style.configure("CardOn.TButton", font=f(11, True), padding=8,
+                        background=th["accent"], foreground=th["on_accent"])
+        style.configure("CardBig.TButton", font=f(12), padding=8)
+        style.configure("CardBigOn.TButton", font=f(12, True), padding=8,
+                        background=th["accent"], foreground=th["on_accent"])
+        style.configure("Group.TButton", font=f(11), padding=(6, 6))
+        style.configure("GroupOn.TButton", font=f(11, True), padding=(6, 6),
+                        background=th["accent"], foreground=th["on_accent"])
+        style.configure("Title.TLabel", font=f(17, True))
+        style.configure("Sub.TLabel", font=f(10), foreground=th["muted"])
+        for widget, base, bold in font_reg:
+            try:
+                if widget.winfo_exists():
+                    widget.configure(font=f(base, bold))
+            except Exception:
+                pass
+        hint = ui_refs.get("preset_hint")
+        if hint is not None:
+            try:
+                if prefs["font_size"] == "extra_large":
+                    hint.pack_forget()
+                elif not hint.winfo_ismapped():
+                    hint.pack(anchor="w", pady=(0, 6),
+                              before=ui_refs["cards_frame"])
+            except Exception:
+                pass
+        for name in ("log_text", "canvas"):
+            w = ui_refs.get(name)
+            if w is not None:
+                try:
+                    w.configure(background=th["surface"], foreground=th["fg"],
+                                font=f(10) if name == "log_text" else f(11))
+                except Exception:
+                    pass
+    apply_appearance()
 
     jobs: list[Job] = []
     settings = settings_from_preset("universal_mp4")
@@ -2103,15 +2635,19 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     top = ttk.Frame(root, padding=(14, 6))
     top.pack(fill="x")
     ttk.Label(top, text=f"🎬 {APP_NAME} 批量影音轉檔", style="Title.TLabel").pack(side="left")
-    lang_var = tk.StringVar(value="繁體中文")
+    lang_var = tk.StringVar(value={"zh-Hant": "繁體中文", "zh-Hans": "简体中文", "en": "English"}[lang["cur"]])
     lang_box = ttk.Combobox(top, textvariable=lang_var, width=11, state="readonly",
                             values=["繁體中文", "简体中文", "English"])
     lang_box.pack(side="right")
-    mode_var = tk.StringVar(value="normal")
-    ttk.Radiobutton(top, text="進階模式", variable=mode_var, value="advanced",
-                    command=lambda: set_mode()).pack(side="right", padx=4)
-    ttk.Radiobutton(top, text="普通模式", variable=mode_var, value="normal",
-                    command=lambda: set_mode()).pack(side="right", padx=4)
+    mode_var = tk.StringVar(value=prefs["mode"])
+    reg(ttk.Radiobutton(top, text=T("advanced"), variable=mode_var,
+                        value="advanced", command=lambda: set_mode()),
+        "advanced").pack(side="right", padx=4)
+    reg(ttk.Radiobutton(top, text=T("normal"), variable=mode_var,
+                        value="normal", command=lambda: set_mode()),
+        "normal").pack(side="right", padx=4)
+    reg(ttk.Button(top, text=T("a11y"), command=lambda: a11y_dialog()),
+        "a11y").pack(side="right", padx=6)
     _ev = ffmpeg_version()
     engine_lbl = ttk.Label(top, text=("FFmpeg ✓" if _ev.startswith("ffmpeg")
                                       else _ev), style="Sub.TLabel")
@@ -2119,7 +2655,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
 
     status_var = tk.StringVar(value=T("ready") if FFMPEG else ENGINE_HELP)
     # ---- 檔案區
-    file_frame = ttk.LabelFrame(root, text="① 檔案清單（可拖放檔案入視窗）", padding=8)
+    file_frame = ttk.LabelFrame(root, text=T("file_frame"), padding=8)
     file_frame.pack(fill="both", expand=True, padx=10, pady=4)
     btn_row = ttk.Frame(file_frame)
     btn_row.pack(fill="x")
@@ -2131,21 +2667,30 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     i18n_btn(btn_row, "add_files", lambda: add_files_dialog()).pack(side="left", padx=2)
     i18n_btn(btn_row, "add_folder", lambda: add_folder_dialog()).pack(side="left", padx=2)
     recursive_var = tk.BooleanVar(value=True)
-    ttk.Checkbutton(btn_row, text="包含子資料夾", variable=recursive_var).pack(side="left", padx=6)
-    ttk.Button(btn_row, text="移除選取", command=lambda: remove_selected()).pack(side="left", padx=2)
+    reg(ttk.Checkbutton(btn_row, text=T("subfolder"), variable=recursive_var),
+        "subfolder").pack(side="left", padx=6)
+    reg(ttk.Button(btn_row, text=T("remove_selected"),
+                   command=lambda: remove_selected()),
+        "remove_selected").pack(side="left", padx=2)
     i18n_btn(btn_row, "clear", lambda: clear_jobs()).pack(side="left", padx=2)
-    ttk.Button(btn_row, text="重試失敗", command=lambda: retry_failed()).pack(side="left", padx=2)
-    ttk.Button(btn_row, text="清除完成", command=lambda: clear_done()).pack(side="left", padx=2)
-    count_lbl = ttk.Label(btn_row, text="0 個檔案", style="Sub.TLabel")
+    reg(ttk.Button(btn_row, text=T("retry_failed"),
+                   command=lambda: retry_failed()),
+        "retry_failed").pack(side="left", padx=2)
+    reg(ttk.Button(btn_row, text=T("clear_done"),
+                   command=lambda: clear_done()),
+        "clear_done").pack(side="left", padx=2)
+    count_lbl = ttk.Label(btn_row, text=T("files_count", n=0), style="Sub.TLabel")
     count_lbl.pack(side="right")
 
     cols = ("name", "dur", "info", "size", "status", "prog")
-    tree = ttk.Treeview(file_frame, columns=cols, show="headings", height=4,
+    tree = ttk.Treeview(file_frame, columns=cols, show="headings",
+                        height=4 if prefs["font_size"] == "standard" else 2,
                         selectmode="extended")
-    for col, title, w in (("name", "檔名", 380), ("dur", "時長", 70),
-                          ("info", "解析度 / 編碼", 220), ("size", "大小", 90),
-                          ("status", "狀態", 90), ("prog", "進度", 150)):
-        tree.heading(col, text=title)
+    col_keys = {"name": "col_name", "dur": "col_duration", "info": "col_info",
+                "size": "col_size", "status": "col_status", "prog": "col_progress"}
+    for col, w in (("name", 380), ("dur", 70), ("info", 220), ("size", 90),
+                   ("status", 90), ("prog", 150)):
+        tree.heading(col, text=T(col_keys[col]))
         tree.column(col, width=w, anchor="w" if col == "name" else "center")
     tree.pack(fill="both", expand=True, pady=6)
 
@@ -2160,7 +2705,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
                 fmt_size(job.in_size or (info.size if info else 0)),
                 job.status,
                 f"{job.progress:.0f}% {job.speed} {job.eta}".strip()))
-        count_lbl.config(text=f"{len(jobs)} 個檔案")
+        count_lbl.config(text=T("files_count", n=len(jobs)))
 
     def update_row(job):
         try:
@@ -2197,7 +2742,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
                 root.after(0, refresh_tree)
             threading.Thread(target=_probe, daemon=True).start()
         refresh_tree()
-        status_var.set(f"已加入 {added} 個檔案（共 {len(jobs)} 個）")
+        status_var.set(T("added_files", added=added, total=len(jobs)))
 
     def add_files_dialog():
         files = filedialog.askopenfilenames(
@@ -2241,7 +2786,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         pass
 
     # ---- 預設卡（v1.1.1：分組＋搜尋＋最近使用，首屏只突出常用 6 張大卡）
-    preset_frame = ttk.LabelFrame(root, text="② 揀用途（一按即用）", padding=12)
+    preset_frame = ttk.LabelFrame(root, text=T("preset_frame"), padding=8)
     preset_frame.pack(fill="x", padx=14, pady=6)
     card_buttons: dict[str, ttk.Button] = {}
     group_buttons: dict[str, ttk.Button] = {}
@@ -2258,19 +2803,21 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         gb.pack(side="left", padx=(0, 6))
         group_buttons[gkey] = gb
         preset_i18n.append((f"group_{gkey}", gb))
-    search_lbl = ttk.Label(preset_bar, text=T("search_presets"),
-                           font=("", 11, "bold"))
+    search_lbl = reg_font(ttk.Label(preset_bar, text=T("search_presets"),
+                                    font=FS(11, True)), 11, True)
     preset_i18n.append(("search_presets", search_lbl))
-    search_entry = ttk.Entry(preset_bar, textvariable=preset_search_var, width=20,
-                             font=("", 11))
+    search_entry = reg_font(ttk.Entry(preset_bar, textvariable=preset_search_var,
+                                      width=16, font=FS(11)), 11)
     search_entry.pack(side="right")
     search_lbl.pack(side="right", padx=(12, 6))
     preset_hint_lbl = ttk.Label(preset_frame, text=T("preset_hint"),
                                 style="Sub.TLabel")
     preset_hint_lbl.pack(anchor="w", pady=(0, 6))
+    ui_refs["preset_hint"] = preset_hint_lbl
     preset_i18n.append(("preset_hint", preset_hint_lbl))
     cards_frame = ttk.Frame(preset_frame)
     cards_frame.pack(fill="x")
+    ui_refs["cards_frame"] = cards_frame
 
     def set_preset_group(gkey):
         preset_group_var.set(gkey)
@@ -2292,7 +2839,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         if not names:
             key = "no_recent" if group == "recent" and not query.strip() \
                 else "no_preset_found"
-            lbl = ttk.Label(cards_frame, text=T(key), font=("", 11),
+            lbl = ttk.Label(cards_frame, text=T(key), font=FS(11),
                             wraplength=1000)
             lbl.grid(row=0, column=0, sticky="w", padx=6, pady=10)
             preset_i18n[:] = [(k, w) for k, w in preset_i18n
@@ -2315,12 +2862,13 @@ def run_gui(initial_files: list[str] | None = None) -> int:
             on = name == settings.preset
             style_name = ("CardBigOn.TButton" if on else "CardBig.TButton") \
                 if big else ("CardOn.TButton" if on else "Card.TButton")
+            label, desc = preset_text(name, lang["cur"])
             b = ttk.Button(cards_frame,
-                           text=f"{p['icon']} {p['label']}\n{p['desc']}",
+                           text=f"{p['icon']} {label}\n{desc}",
                            style=style_name,
                            command=lambda n=name: choose_preset(n))
             b.grid(row=row_offset + idx // cols, column=idx % cols,
-                   padx=6, pady=6, sticky="nsew")
+                   padx=6, pady=4, sticky="nsew")
             card_buttons[name] = b
 
     preset_search_var.trace_add("write", lambda *a: render_cards())
@@ -2346,61 +2894,77 @@ def run_gui(initial_files: list[str] | None = None) -> int:
                 preset_search_var.set("")
         render_cards()
         sync_vars_from_settings()
-        status_var.set(f"用途：{PRESETS[name]['label']} — {PRESETS[name]['desc']}")
+        status_var.set(T("preset_chosen", label=preset_text(name, lang["cur"])[0], desc=preset_text(name, lang["cur"])[1]))
 
     # ---- 普通設定列
-    normal_frame = ttk.Frame(root, padding=(14, 6))
+    normal_frame = ttk.Frame(root, padding=(14, 4))
     normal_frame.pack(fill="x")
-    ttk.Label(normal_frame, text="畫質：", font=("", 11, "bold")).pack(side="left")
+    normal2_frame = ttk.Frame(root, padding=(14, 2))
+    normal2_frame.pack(fill="x")
+    reg_font(reg(ttk.Label(normal_frame, text=T("quality") + "：",
+                           font=FS(11, True)), "quality"), 11, True).pack(side="left")
     quality_var = tk.StringVar(value="balanced")
+    quality_btns = {}
     for q in ("small", "balanced", "high", "lossless"):
-        ttk.Radiobutton(normal_frame, text=QUALITY_LABELS[q], variable=quality_var,
-                        value=q).pack(side="left", padx=2)
-    ttk.Label(normal_frame, text="  輸出資料夾：", font=("", 11, "bold")).pack(side="left")
+        quality_btns[q] = ttk.Radiobutton(
+            normal_frame, text=T(f"quality_{q}"), variable=quality_var, value=q)
+        quality_btns[q].pack(side="left", padx=2)
+    reg_font(reg(ttk.Label(normal_frame, text="  " + T("output") + "：",
+                           font=FS(11, True)), "output"), 11, True).pack(side="left")
     out_var = tk.StringVar(value=str(Path.home() / "BatchMediaPro-輸出"))
-    ttk.Entry(normal_frame, textvariable=out_var, width=28).pack(side="left", padx=4)
-    ttk.Button(normal_frame, text="瀏覽…", command=lambda: out_var.set(
-        filedialog.askdirectory() or out_var.get())).pack(side="left")
+    ttk.Entry(normal_frame, textvariable=out_var, width=34).pack(side="left", padx=4)
+    reg(ttk.Button(normal_frame, text=T("browse"), command=lambda: out_var.set(
+        filedialog.askdirectory() or out_var.get())), "browse").pack(side="left")
     keep_struct_var = tk.BooleanVar(value=False)
-    ttk.Checkbutton(normal_frame, text="保留資料夾結構",
-                    variable=keep_struct_var).pack(side="left", padx=6)
-    ttk.Label(normal_frame, text="檔案已存在：").pack(side="left")
-    overwrite_var = tk.StringVar(value="改名")
-    ttk.Combobox(normal_frame, textvariable=overwrite_var, width=10, state="readonly",
-                 values=["跳過", "改名", "覆蓋"]).pack(side="left", padx=4)
+    reg(ttk.Checkbutton(normal2_frame, text=T("keep_structure"),
+                        variable=keep_struct_var),
+        "keep_structure").pack(side="left", padx=6)
+    reg(ttk.Label(normal2_frame, text=T("overwrite_label")),
+        "overwrite_label").pack(side="left")
+    overwrite_var = tk.StringVar(value=T("overwrite_rename"))
+    overwrite_box = ttk.Combobox(
+        normal2_frame, textvariable=overwrite_var, width=12, state="readonly",
+        values=[T("overwrite_skip"), T("overwrite_rename"),
+                T("overwrite_overwrite")])
+    overwrite_box.pack(side="left", padx=4)
+    overwrite_box.current(1)
 
     # ---- v1.1.0 工具卡 + 智能助手（普通模式大字大掣白話）
-    tools_frame = ttk.LabelFrame(root, text="③ 工具（一按即做，唔使識設定）", padding=10)
+    tools_frame = ttk.LabelFrame(root, text=T("tools_frame"), padding=8)
     tools_frame.pack(fill="x", padx=14, pady=6)
-    # v1.1.3：8 卡分組兩列，每列左邊有分組名，卡更闊更好㩒
-    for r, (glabel, tnames) in enumerate(TOOL_GROUPS):
-        ttk.Label(tools_frame, text=glabel, font=("", 11, "bold")).grid(
-            row=r, column=0, sticky="w", padx=(2, 8), pady=4)
-        for c, tname in enumerate(tnames):
-            tool = TOOLS[tname]
-            b = ttk.Button(tools_frame,
-                           text=f"{tool['icon']} {tool['label']}\n{tool['desc']}",
-                           style="Card.TButton",
-                           command=lambda n=tname: run_tool_gui(n))
-            b.grid(row=r, column=c + 1, padx=4, pady=4, sticky="nsew")
-            tools_frame.columnconfigure(c + 1, weight=1)
-    helper_row = ttk.Frame(tools_frame)
-    helper_row.grid(row=len(TOOL_GROUPS), column=0, columnspan=5,
-                    sticky="w", pady=(6, 0))
-    ttk.Button(helper_row, text="🔍 轉換前預檢（幾大／幾耐／夠唔夠位）",
-               style="Card.TButton", command=lambda: preflight_gui()).pack(side="left", padx=2)
-    ttk.Button(helper_row, text="💡 智能推薦用途",
-               style="Card.TButton", command=lambda: recommend_gui()).pack(side="left", padx=2)
-    ttk.Button(helper_row, text="👀 試轉 10 秒預覽",
-               style="Card.TButton", command=lambda: preview_gui()).pack(side="left", padx=2)
-    ttk.Button(helper_row, text="🕘 歷史紀錄",
-               style="Card.TButton", command=lambda: history_gui()).pack(side="left", padx=2)
-    ttk.Label(helper_row, text=f"平行任務智能建議：{suggested_parallel()} 個（按 CPU 核心）",
-              style="Sub.TLabel").pack(side="left", padx=8)
+    def render_tools():
+        for child in tools_frame.winfo_children():
+            child.destroy()
+        for r, ((_glabel, tnames), gkey) in enumerate(
+                zip(TOOL_GROUPS, TOOL_GROUP_KEYS)):
+            reg_font(ttk.Label(tools_frame, text=T(gkey), font=FS(11, True)),
+                     11, True).grid(row=r, column=0, sticky="w",
+                                    padx=(2, 8), pady=4)
+            for c, tname in enumerate(tnames):
+                label, desc = tool_text(tname, lang["cur"])
+                b = ttk.Button(tools_frame,
+                               text=f"{TOOLS[tname]['icon']} {label}\n{desc}",
+                               style="Card.TButton",
+                               command=lambda n=tname: run_tool_gui(n))
+                b.grid(row=r, column=c + 1, padx=4, pady=4, sticky="nsew")
+                tools_frame.columnconfigure(c + 1, weight=1)
+        helper_row = ttk.Frame(tools_frame)
+        helper_row.grid(row=len(TOOL_GROUPS), column=0, columnspan=5,
+                        sticky="w", pady=(6, 0))
+        for key, cmd in (("helper_preflight", lambda: preflight_gui()),
+                         ("helper_recommend", lambda: recommend_gui()),
+                         ("helper_preview", lambda: preview_gui()),
+                         ("helper_history", lambda: history_gui())):
+            ttk.Button(helper_row, text=T(key), style="Card.TButton",
+                       command=cmd).pack(side="left", padx=2)
+        ttk.Label(helper_row, text=T("parallel_hint", n=suggested_parallel()),
+                  style="Sub.TLabel").pack(side="left", padx=8)
+    render_tools()
 
     # ---- 進階面板（捲動）
-    adv_outer = ttk.LabelFrame(root, text="進階設定（唔用唔使理，普通模式已經夠）", padding=6)
+    adv_outer = ttk.LabelFrame(root, text=T("adv_frame"), padding=6)
     canvas = tk.Canvas(adv_outer, height=170, highlightthickness=0)
+    ui_refs["canvas"] = canvas
     scrollbar = ttk.Scrollbar(adv_outer, orient="vertical", command=canvas.yview)
     adv = ttk.Frame(canvas)
     adv.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -2548,7 +3112,8 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         s = Settings.from_dict(settings.to_dict())
         s.quality = quality_var.get()
         s.keep_structure = keep_struct_var.get()
-        s.overwrite = {"跳過": "skip", "改名": "rename", "覆蓋": "overwrite"}.get(overwrite_var.get(), "rename")
+        s.overwrite = ("skip", "rename", "overwrite")[
+            overwrite_box.current() if overwrite_box.current() >= 0 else 1]
         if mode_var.get() == "advanced":
             for name, var in vars_.items():
                 raw = var.get()
@@ -2570,18 +3135,21 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         return s
 
     def set_mode():
+        prefs["mode"] = mode_var.get(); save_prefs()
         if mode_var.get() == "advanced":
             tree.configure(height=3)
-            root.geometry("1180x1080")
+            root.geometry({"standard": "1180x1080", "large": "1260x1140",
+                           "extra_large": "1340x1180"}[prefs["font_size"]])
             adv_outer.pack(fill="x", padx=10, pady=4, before=bottom_frame)
         else:
-            tree.configure(height=4)
-            root.geometry("1180x980")
+            tree.configure(height=4 if prefs["font_size"] == "standard" else 2)
+            root.geometry({"standard": "1180x980", "large": "1260x1060",
+                           "extra_large": "1340x1120"}[prefs["font_size"]])
             adv_outer.pack_forget()
 
     def codec_browser():
         if not FFMPEG:
-            messagebox.showerror("缺引擎", ENGINE_HELP); return
+            messagebox.showerror(T("err_title"), T("err_engine")); return
         enc = list_encoders()
         win = tk.Toplevel(root)
         win.title(f"全部可用編碼（本機 FFmpeg 共 {len(enc)} 個）")
@@ -2590,7 +3158,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
                   style="Sub.TLabel").pack(anchor="w", padx=10, pady=6)
         search = tk.StringVar()
         ttk.Entry(win, textvariable=search).pack(fill="x", padx=10)
-        lb = tk.Listbox(win, font=("", 10))
+        lb = tk.Listbox(win, font=FS(10))
         lb.pack(fill="both", expand=True, padx=10, pady=8)
         items = sorted(enc.items(), key=lambda kv: (kv[1]["type"], kv[0]))
         def refill(*_):
@@ -2657,7 +3225,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
                 json.loads(Path(path).read_text(encoding="utf-8")))
             quality_var.set(settings.quality)
             keep_struct_var.set(settings.keep_structure)
-            overwrite_var.set({"skip": "跳過", "rename": "改名", "overwrite": "覆蓋"}.get(settings.overwrite, "改名"))
+            overwrite_box.current({"skip": 0, "rename": 1, "overwrite": 2}.get(settings.overwrite, 1))
             sync_vars_from_settings()
             if settings.preset in PRESETS and settings.preset not in card_buttons:
                 preset_group_var.set(preset_group_of(settings.preset))
@@ -2670,7 +3238,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
             try:
                 s = collect_settings()
             except ValueError as exc:
-                messagebox.showerror("設定錯誤", str(exc)); watch_var.set(False); return
+                messagebox.showerror(T("err_settings"), friendly_error(exc, lang["cur"])); watch_var.set(False); return
             watch_dir = Path(out_var.get()).parent / "BatchMediaPro-watch"
             watch_dir.mkdir(parents=True, exist_ok=True)
             stop = threading.Event()
@@ -2689,7 +3257,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
             status_var.set("已停止監察")
 
     # ---- 底欄
-    bottom_frame = ttk.Frame(root, padding=10)
+    bottom_frame = ttk.Frame(root, padding=8)
     bottom_frame.pack(fill="x", side="bottom")
     overall_var = tk.DoubleVar(value=0)
     ttk.Progressbar(bottom_frame, variable=overall_var, maximum=100).pack(
@@ -2705,11 +3273,12 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     cancel_btn = ttk.Button(btns, text=T("cancel"), style="Big.TButton",
                             command=lambda: cancel_batch(), state="disabled")
     cancel_btn.pack(side="left", padx=3)
-    ttk.Button(btns, text="開啟輸出資料夾", command=lambda: open_out()).pack(
-        side="left", padx=3)
+    reg(ttk.Button(btns, text=T("open_output"), command=lambda: open_out()),
+        "open_output").pack(side="left", padx=3)
     ttk.Label(bottom_frame, textvariable=status_var, style="Sub.TLabel",
               wraplength=1100).pack(anchor="w", pady=(6, 0))
-    log_text = tk.Text(bottom_frame, height=3, font=("", 9), state="disabled")
+    log_text = tk.Text(bottom_frame, height=3 if prefs["font_size"] == "standard" else 2, font=FS(9), state="disabled")
+    ui_refs["log_text"] = log_text
     log_text.pack(fill="x", pady=(4, 0))
 
     def log(msg):
@@ -2738,43 +3307,46 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     def _show_text(title, text):
         win = tk.Toplevel(root)
         win.title(title); win.geometry("720x420")
-        txt = tk.Text(win, wrap="word", font=("", 11))
+        txt = tk.Text(win, wrap="word", font=FS(11))
         txt.insert("1.0", text); txt.pack(fill="both", expand=True, padx=10, pady=10)
 
     def preflight_gui():
         if not jobs:
-            messagebox.showinfo("未有檔案", "請先加入檔案。"); return
+            messagebox.showinfo(T("err_no_files_title"), T("err_no_files")); return
         try:
             s = collect_settings()
         except ValueError as exc:
-            messagebox.showerror("設定錯誤", str(exc)); return
-        status_var.set("預檢中…")
+            messagebox.showerror(T("err_settings"), friendly_error(exc, lang["cur"])); return
+        status_var.set(T("preflight_running"))
         def _run():
-            pf = preflight([j.src for j in jobs], s, out_var.get())
+            pf = preflight([j.src for j in jobs], s, out_var.get(),
+                           lang=lang["cur"])
             text = pf["plain"] if mode_var.get() == "normal" else pf["report"]
-            root.after(0, lambda: (_show_text("轉換前預檢", text),
+            root.after(0, lambda: (_show_text(T("preflight_title"), text),
                                    status_var.set(pf["plain"])))
         threading.Thread(target=_run, daemon=True).start()
 
     def recommend_gui():
         if not jobs:
-            messagebox.showinfo("未有檔案", "請先加入檔案。"); return
+            messagebox.showinfo(T("err_no_files_title"), T("err_no_files")); return
         job = _selected_or_all()[0]
         info = job.info or probe(job.src)
-        preset, reason = recommend_preset(info)
+        preset, reason = recommend_preset(info, lang["cur"])
         choose_preset(preset)
         if info.interlaced:
             vars_["deinterlace"].set(True)
-        status_var.set(f"💡 推薦「{PRESETS[preset]['label']}」：{reason}")
-        log(f"智能推薦 {Path(job.src).name} → {PRESETS[preset]['label']}：{reason}")
+        status_var.set(T("recommend_status",
+                         label=preset_text(preset, lang["cur"])[0],
+                         reason=reason))
+        log(f"{Path(job.src).name} → {preset_text(preset, lang['cur'])[0]}：{reason}")
 
     def preview_gui():
         if not jobs:
-            messagebox.showinfo("未有檔案", "請先加入檔案。"); return
+            messagebox.showinfo(T("err_no_files_title"), T("err_no_files")); return
         try:
             s = collect_settings()
         except ValueError as exc:
-            messagebox.showerror("設定錯誤", str(exc)); return
+            messagebox.showerror(T("err_settings"), friendly_error(exc, lang["cur"])); return
         job = _selected_or_all()[0]
         status_var.set("試轉 10 秒中…（唔影響正式佇列）")
         def _run():
@@ -2787,11 +3359,11 @@ def run_gui(initial_files: list[str] | None = None) -> int:
 
     def run_tool_gui(tool):
         if not jobs:
-            messagebox.showinfo("未有檔案", "請先加入檔案。"); return
+            messagebox.showinfo(T("err_no_files_title"), T("err_no_files")); return
         try:
             s = collect_settings()
         except ValueError as exc:
-            messagebox.showerror("設定錯誤", str(exc)); return
+            messagebox.showerror(T("err_settings"), friendly_error(exc, lang["cur"])); return
         if tool == "watermark" and not s.watermark_path:
             path = filedialog.askopenfilename(
                 title="揀水印／Logo 圖",
@@ -2804,20 +3376,21 @@ def run_gui(initial_files: list[str] | None = None) -> int:
             s.speed_factor = 1.5
         chosen = jobs if tool == "merge" else _selected_or_all()
         inputs = [j.src for j in chosen]
-        status_var.set(f"工具執行中：{TOOLS[tool]['label']}…")
+        status_var.set(T("tool_running", label=tool_text(tool, lang["cur"])[0]))
         def _run():
             try:
                 result = run_tool(tool, inputs, out_var.get(), s)
-                log(f"{TOOLS[tool]['label']}完成：{len(result['outputs'])} 個輸出"
-                    f"（{result.get('note','')}）→ {out_var.get()}")
+                log(T("tool_done", label=tool_text(tool, lang["cur"])[0],
+                      n=len(result["outputs"]), out=out_var.get()))
             except Exception as exc:
-                log(f"{TOOLS[tool]['label']}失敗：{exc}")
+                log(T("tool_failed", label=tool_text(tool, lang["cur"])[0],
+                      error=friendly_error(exc, lang["cur"])))
         threading.Thread(target=_run, daemon=True).start()
 
     def history_gui():
         entries = load_history(50)
         win = tk.Toplevel(root)
-        win.title("歷史紀錄（最近批量任務）"); win.geometry("820x460")
+        win.title(T("history_title")); win.geometry("820x460")
         lb = tk.Listbox(win, font=("", 10))
         lb.pack(fill="both", expand=True, padx=10, pady=10)
         for e in entries:
@@ -2848,15 +3421,15 @@ def run_gui(initial_files: list[str] | None = None) -> int:
 
     def start_batch():
         if not FFMPEG:
-            messagebox.showerror("缺引擎", ENGINE_HELP); return
+            messagebox.showerror(T("err_title"), T("err_engine")); return
         todo = [j for j in jobs if j.status in ("等待", "失敗", "取消")]
         if not todo:
-            messagebox.showinfo("未有檔案", "請先加入檔案（或全部已完成）。")
+            messagebox.showinfo(T("err_no_files_title"), T("err_no_files"))
             return
         try:
             s = collect_settings()
         except ValueError as exc:
-            messagebox.showerror("設定錯誤", str(exc)); return
+            messagebox.showerror(T("err_settings"), friendly_error(exc, lang["cur"])); return
         for j in todo:
             j.settings = Settings.from_dict(s.to_dict())
             j.status, j.error, j.progress = "等待", "", 0.0
@@ -2899,21 +3472,113 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     def on_lang(_event=None):
         lang["cur"] = {"繁體中文": "zh-Hant", "简体中文": "zh-Hans",
                        "English": "en"}[lang_var.get()]
+        save_prefs()
         for key, widget in i18n_widgets.items():
             widget.configure(text=T(key))
         for key, widget in preset_i18n:
             if widget.winfo_exists():
                 widget.configure(text=T(key))
+        for key, widget in dyn_i18n:
+            try:
+                if widget.winfo_exists():
+                    suffix = "：" if key in ("quality", "output") else ""
+                    widget.configure(text=T(key) + suffix)
+            except Exception:
+                pass
+        for q, btn in quality_btns.items():
+            btn.configure(text=T(f"quality_{q}"))
+        idx = overwrite_box.current()
+        overwrite_box.configure(values=[T("overwrite_skip"),
+                                        T("overwrite_rename"),
+                                        T("overwrite_overwrite")])
+        overwrite_box.current(idx if idx >= 0 else 1)
+        file_frame.configure(text=T("file_frame"))
+        preset_frame.configure(text=T("preset_frame"))
+        tools_frame.configure(text=T("tools_frame"))
+        adv_outer.configure(text=T("adv_frame"))
+        for col, key in col_keys.items():
+            tree.heading(col, text=T(key))
+        count_lbl.config(text=T("files_count", n=len(jobs)))
         start_btn.configure(text=T("start"))
         cancel_btn.configure(text=T("cancel"))
         pause_btn.configure(text=T("pause"))
+        render_cards(); render_tools()
+
+    def set_font_size(name):
+        if name in FONT_SCALES:
+            prefs["font_size"] = name; save_prefs()
+            apply_appearance(); render_cards(); render_tools(); set_mode()
+
+    def step_font(delta):
+        order = list(FONT_SCALES)
+        i = order.index(prefs["font_size"])
+        set_font_size(order[max(0, min(len(order) - 1, i + delta))])
+
+    def a11y_dialog():
+        win = tk.Toplevel(root)
+        win.title(T("a11y_title")); win.geometry("560x620")
+        win.transient(root)
+        th = THEMES["high_contrast" if prefs["high_contrast"] else "normal"]
+        win.configure(background=th["bg"])
+        ttk.Label(win, text=T("font_size"), font=FS(13, True)).pack(
+            anchor="w", padx=18, pady=(16, 6))
+        font_var = tk.StringVar(value=prefs["font_size"])
+        for name in FONT_SCALES:
+            ttk.Radiobutton(
+                win, text=T(f"font_{name}"), variable=font_var, value=name,
+                command=lambda n=name: set_font_size(n)).pack(
+                anchor="w", padx=28, pady=4)
+        hc_var = tk.BooleanVar(value=prefs["high_contrast"])
+        def _hc():
+            prefs["high_contrast"] = bool(hc_var.get()); save_prefs()
+            apply_appearance(); render_cards(); render_tools()
+            win.destroy(); a11y_dialog()
+        ttk.Checkbutton(win, text=T("high_contrast"), variable=hc_var,
+                        command=_hc).pack(anchor="w", padx=18, pady=14)
+        ttk.Label(win, text=T("shortcuts"), font=FS(13, True)).pack(
+            anchor="w", padx=18, pady=(6, 4))
+        ttk.Label(win, text=T("shortcuts_hint"), style="Sub.TLabel",
+                  wraplength=500).pack(anchor="w", padx=18)
+        txt = tk.Text(win, wrap="word", font=FS(11), height=14,
+                      background=th["surface"], foreground=th["fg"])
+        txt.insert("1.0", shortcuts_text(lang["cur"]))
+        txt.configure(state="disabled")
+        txt.pack(fill="both", expand=True, padx=18, pady=10)
+        ttk.Button(win, text=T("close"), style="Big.TButton",
+                   command=win.destroy).pack(pady=12)
+        win.focus_set()
+
+    def _shortcut(fn):
+        def handler(event=None):
+            # 輸入欄打字時唔搶 Delete/Esc 以外嘅單鍵；Ctrl 組合照行
+            fn(); return "break"
+        return handler
+    root.bind_all("<Control-o>", _shortcut(add_files_dialog))
+    root.bind_all("<Control-Shift-O>", _shortcut(add_folder_dialog))
+    root.bind_all("<Control-Return>", _shortcut(start_batch))
+    root.bind_all("<Control-p>", _shortcut(toggle_pause))
+    root.bind_all("<Escape>", _shortcut(cancel_batch))
+    root.bind_all("<Control-f>", _shortcut(lambda: search_entry.focus_set()))
+    root.bind_all("<Control-Key-1>",
+                  _shortcut(lambda: (mode_var.set("normal"), set_mode())))
+    root.bind_all("<Control-Key-2>",
+                  _shortcut(lambda: (mode_var.set("advanced"), set_mode())))
+    root.bind_all("<Control-plus>", _shortcut(lambda: step_font(1)))
+    root.bind_all("<Control-equal>", _shortcut(lambda: step_font(1)))
+    root.bind_all("<Control-minus>", _shortcut(lambda: step_font(-1)))
+    root.bind_all("<F1>", _shortcut(a11y_dialog))
+    root.bind_all("<Control-comma>", _shortcut(a11y_dialog))
+    tree.bind("<Delete>", _shortcut(remove_selected))
     lang_box.bind("<<ComboboxSelected>>", on_lang)
+    apply_appearance()
 
     choose_preset("universal_mp4")
+    if prefs["mode"] == "advanced":
+        set_mode()
     if initial_files:
         add_paths(initial_files)
     if not FFMPEG:
-        messagebox.showwarning("缺 FFmpeg 引擎", ENGINE_HELP)
+        messagebox.showwarning(T("err_title"), T("err_engine"))
     root.mainloop()
     return 0
 
