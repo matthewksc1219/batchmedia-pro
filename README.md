@@ -1,4 +1,4 @@
-# BatchMedia Pro（批量影音轉檔大師）v1.1.2
+# 批量影音工坊 BatchMedia Prov1.1.2
 
 批量將影片檔或音檔轉檔嘅專業程式：**普通模式**一按用途預設、**進階模式**全面專業控制。
 跨平台（Windows / macOS / Linux），GUI + CLI 雙模式，引擎為 FFmpeg（打包版內置，零安裝）。

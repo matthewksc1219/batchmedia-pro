@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""BatchMedia Pro（批量影音轉檔大師）v1.1.1
+"""批量影音工坊 BatchMedia Prov1.1.1
 批量將影片檔或音檔轉檔：普通模式一鍵用途預設＋進階模式專業控制。
 引擎：FFmpeg / ffprobe（打包版內置；源碼版自動偵測 tools/、PATH、常見位置）。
 只處理用戶有權轉換的檔案；不破除 DRM／加密保護。
@@ -2068,7 +2068,7 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         return I18N[lang["cur"]].get(key, key)
 
     root = tk.Tk()
-    root.title(f"{APP_NAME} 批量影音轉檔大師 v{VERSION}")
+    root.title(f"批量影音工坊 {APP_NAME} v{VERSION}")
     root.geometry("1180x980")
     root.minsize(960, 640)
     style = ttk.Style(root)
