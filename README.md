@@ -108,3 +108,7 @@ python3 -m unittest discover -s tests -v
 設計借鑑 HandBrake（用途預設／佇列）、Shutter Encoder（剪輯編碼／響度）、
 FFmpeg Batch AV Converter（平行／指令預覽）、LosslessCut（無損複製）嘅公開設計概念，
 程式碼為原創，唔抄襲任何第三方產品。
+
+## 授權
+
+MIT License 開源，冇廣告版、免費、任何人都可以用。見 [LICENSE](LICENSE)。
