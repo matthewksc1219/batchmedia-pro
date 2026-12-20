@@ -1,10 +1,10 @@
 {
-  "version": "1.2.0",
-  "released": "2026-12-19",
+  "version": "1.3.0",
+  "released": "2026-12-20",
   "url": "https://github.com/matthewksc1219/batchmedia-pro",
   "notes": {
-    "zh-Hant": "批量影音工坊 BatchMedia Pro v1.2.0：加入溫和新版本提示（每日最多檢查一次、可稍後提醒或跳過此版、唔強制更新、唔傳用戶資料）。",
-    "zh-Hans": "批量影音工坊 BatchMedia Pro v1.2.0：加入温和新版本提示（每日最多检查一次、可稍后提醒或跳过此版、不强制更新、不传用户资料）。",
-    "en": "批量影音工坊 BatchMedia Pro v1.2.0: gentle update notification (checks at most once a day, snooze or skip a version, never forced, no user data sent)."
+    "zh-Hant": "批量影音工坊 BatchMedia Pro v1.3.0：安全預設包——匯出可分享 JSON，匯入前驗證並剔除自訂參數、本機路徑同覆蓋政策；CLI preset-export／preset-import／convert --preset-file。",
+    "zh-Hans": "批量影音工坊 BatchMedia Pro v1.3.0：安全预设包——导出可分享 JSON，导入前验证并剔除自定义参数、本机路径和覆盖政策；CLI preset-export／preset-import／convert --preset-file。",
+    "en": "BatchMedia Pro v1.3.0: safe preset packs — shareable JSON export; imports are validated and strip custom args, local paths and overwrite policy. CLI preset-export / preset-import / convert --preset-file."
   }
 }

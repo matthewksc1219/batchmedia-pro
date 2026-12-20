@@ -1,4 +1,4 @@
-# 批量影音工坊 BatchMedia Pro v1.2.0
+# 批量影音工坊 BatchMedia Pro v1.3.0
 
 批量將影片檔或音檔轉檔嘅專業程式：**普通模式**一按用途預設、**進階模式**全面專業控制。
 跨平台（Windows / macOS / Linux），GUI + CLI 雙模式，引擎為 FFmpeg（打包版內置，零安裝）。
@@ -14,6 +14,12 @@
    音檔批量轉 MP3/FLAC/AAC/Opus/WAV
 3. 畫質（細檔案／平衡／高畫質／無損）、輸出資料夾、保留資料夾結構、檔案已存在政策
 4. 一鍵開始，可暫停／繼續／取消；失敗自動跳過續跑；完成報告（成功／失敗／節省空間）
+
+## v1.3.0 新功能
+- **安全預設包**：進階模式匯出／匯入可分享 JSON 預設，俾機構同事用同一套設定；
+  匯入前逐欄驗證，永遠剔除自訂 FFmpeg 參數、水印本機路徑同「覆蓋」政策，
+  剔咗咩三語如實講明；舊版設定 JSON 照收但同樣過驗證
+- CLI：`preset-export`／`preset-import`／`convert --preset-file`
 
 ## v1.2.0 新功能
 - **三語補齊**：繁體中文／简体中文／English 各 134 字串——21 張用途卡、
@@ -86,6 +92,9 @@ python3 batch_media.py silence 影片.mp4 -o 輸出
 python3 batch_media.py speed 影片.mp4 --factor 1.5 -o 輸出
 python3 batch_media.py watermark 影片.mp4 --logo logo.png -o 輸出
 python3 batch_media.py audio-tracks 影片.mp4 -o 輸出
+python3 batch_media.py preset-export 手機預設.json --preset phone --name 機構手機預設
+python3 batch_media.py preset-import 手機預設.json
+python3 batch_media.py convert 影片/ --preset-file 手機預設.json -o 輸出
 python3 batch_media.py history
 python3 automation.py            # 一鍵：測試→打包→校驗→清單→報告
 ```

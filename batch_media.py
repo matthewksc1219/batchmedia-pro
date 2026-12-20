@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 APP_NAME = "BatchMedia Pro"
 
 # ---- 溫和新版本提示（update_check.py；失敗靜默、唔阻啟動/主要功能）----
@@ -1504,13 +1504,162 @@ def record_history(entry: dict) -> None:
     except Exception:
         pass
 
-def export_settings(s: Settings, path: str) -> str:
-    Path(path).write_text(json.dumps(s.to_dict(), ensure_ascii=False, indent=1),
-                          encoding="utf-8")
+# ---- 安全預設包（v1.3.0）：可分享 JSON，匯入前驗證＋剔除危險欄位
+# 借鑑 HandBrake JSON preset 可攜分享模式（借模式不抄碼）；我哋加安全層：
+# 別人俾嘅預設檔唔可以夾帶自訂 FFmpeg 參數、本機路徑或「覆蓋」政策。
+PRESET_PACK_FORMAT = "batchmedia-preset"
+PRESET_PACK_SCHEMA = 1
+_SHARE_STRIPPED = ("extra_args", "watermark_path")
+_ENUMS = {
+    "quality": ("small", "balanced", "high", "lossless"),
+    "subtitle_mode": ("keep", "burn", "extract", "none"),
+    "hwaccel": ("auto", "off", "nvenc", "qsv", "videotoolbox", "amf", "vaapi"),
+    "duplicate_check": ("off", "sample", "full"),
+    "watermark_pos": ("bottom-right", "bottom-left", "top-right",
+                      "top-left", "center"),
+    "dnxhr_profile": ("dnxhr_lb", "dnxhr_sq", "dnxhr_hq", "dnxhr_hqx",
+                      "dnxhr_444"),
+    "tool": ("convert", "gif", "contact_sheet", "merge", "split",
+             "silence", "speed", "watermark", "audio_tracks"),
+}
+_RANGES = {  # 欄位: (最小, 最大)
+    "crf": (0, 63), "target_mb": (0, 100000), "width": (0, 16384),
+    "height": (0, 16384), "fps": (0, 240), "rotate": (0, 270),
+    "abitrate_ok": (0, 0), "sample_rate": (0, 384000), "channels": (0, 32),
+    "volume_db": (-60, 60), "parallel": (1, 4), "prores_profile": (0, 4),
+    "gif_fps": (1, 60), "gif_width": (16, 4096), "sheet_cols": (1, 20),
+    "sheet_rows": (1, 20), "sheet_width": (16, 4096),
+    "split_seconds": (0.1, 86400), "silence_duration": (0, 3600),
+    "speed_factor": (0.5, 2.0), "watermark_opacity": (0, 1),
+    "watermark_scale": (0.01, 1),
+}
+_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,39}$")
+_BITRATE = re.compile(r"^\d+(\.\d+)?[kKmM]?$")
+_CROP = re.compile(r"^\d+:\d+:\d+:\d+$")
+_TRACKS = re.compile(r"^(all|first|\d+(,\d+)*)$")
+_SILENCE = re.compile(r"^-\d+(\.\d+)?dB$")
+
+def sanitize_settings_dict(d: dict) -> tuple[dict, list[str]]:
+    """驗證外來設定 dict；回 (乾淨 dict, 已剔除/修正欄位清單)。
+    類型或範圍唔啱直接 ValueError（唔靜靜估），危險欄位剔除並記錄。"""
+    if not isinstance(d, dict):
+        raise ValueError("預設檔格式唔啱：settings 必須係物件")
+    defaults = Settings().to_dict()
+    clean, notes = {}, []
+    for key in _SHARE_STRIPPED:
+        if d.get(key):
+            notes.append(key)
+    for key, default in defaults.items():
+        if key in _SHARE_STRIPPED:
+            clean[key] = default
+            continue
+        if key not in d:
+            clean[key] = default
+            continue
+        val = d[key]
+        if isinstance(default, bool):
+            if not isinstance(val, bool):
+                raise ValueError(f"預設檔欄位 {key} 必須係 true/false")
+            clean[key] = val
+        elif key == "crf":
+            if val is not None and (isinstance(val, bool)
+                                    or not isinstance(val, int)):
+                raise ValueError("預設檔欄位 crf 必須係整數或 null")
+            clean[key] = val
+        elif isinstance(default, int):
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise ValueError(f"預設檔欄位 {key} 必須係整數")
+            clean[key] = val
+        elif isinstance(default, float):
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"預設檔欄位 {key} 必須係數字")
+            clean[key] = float(val)
+        else:
+            if not isinstance(val, str) or len(val) > 200:
+                raise ValueError(f"預設檔欄位 {key} 必須係短文字")
+            clean[key] = val
+    if clean["preset"] not in PRESETS:
+        notes.append("preset")
+        clean["preset"] = "universal_mp4"
+    for key, allowed in _ENUMS.items():
+        if clean[key] not in allowed:
+            raise ValueError(f"預設檔欄位 {key} 值唔受支援：{clean[key]}")
+    for key, (lo, hi) in _RANGES.items():
+        if key in clean and clean[key] is not None \
+                and not (lo <= clean[key] <= hi):
+            raise ValueError(f"預設檔欄位 {key} 超出範圍 {lo}–{hi}")
+    if clean["rotate"] not in (0, 90, 180, 270):
+        raise ValueError("預設檔欄位 rotate 只可以係 0/90/180/270")
+    for key in ("container", "vcodec", "acodec", "speed", "profile",
+                "level", "pix_fmt"):
+        if clean[key] and not _TOKEN.match(clean[key]):
+            raise ValueError(f"預設檔欄位 {key} 格式唔啱")
+    for key in ("vbitrate", "abitrate"):
+        if clean[key] and not _BITRATE.match(clean[key]):
+            raise ValueError(f"預設檔欄位 {key} 格式唔啱（例 192k）")
+    if clean["crop"] and not _CROP.match(clean["crop"]):
+        raise ValueError("預設檔欄位 crop 格式唔啱（w:h:x:y）")
+    for key in ("audio_tracks", "subtitle_tracks"):
+        if not _TRACKS.match(clean[key]):
+            raise ValueError(f"預設檔欄位 {key} 格式唔啱")
+    if not _SILENCE.match(clean["silence_threshold"]):
+        raise ValueError("預設檔欄位 silence_threshold 格式唔啱（例 -50dB）")
+    for key in ("trim_start", "trim_end"):
+        if clean[key]:
+            parse_time(clean[key])  # 格式唔啱會 ValueError
+    tmpl = clean["name_template"]
+    if not tmpl or "/" in tmpl or "\\" in tmpl or ".." in tmpl:
+        notes.append("name_template")
+        clean["name_template"] = "{name}"
+    if clean["overwrite"] == "overwrite":
+        # 分享預設唔可以令匯入者靜靜覆蓋檔案；改返安全嘅「改名」
+        notes.append("overwrite")
+        clean["overwrite"] = "rename"
+    elif clean["overwrite"] not in ("skip", "rename"):
+        raise ValueError("預設檔欄位 overwrite 值唔受支援")
+    return clean, notes
+
+def preset_pack(s: Settings, name: str = "", description: str = "") -> dict:
+    clean, _ = sanitize_settings_dict(s.to_dict())
+    label = PRESETS.get(clean["preset"], {}).get("label", clean["preset"])
+    return {"format": PRESET_PACK_FORMAT, "schema": PRESET_PACK_SCHEMA,
+            "app": APP_NAME, "app_version": VERSION,
+            "name": (name or label)[:80],
+            "description": (description or "")[:300],
+            "settings": clean}
+
+def export_settings(s: Settings, path: str, name: str = "",
+                    description: str = "") -> str:
+    Path(path).write_text(
+        json.dumps(preset_pack(s, name, description),
+                   ensure_ascii=False, indent=1), encoding="utf-8")
     return path
 
+def import_preset_pack(path: str) -> tuple[Settings, dict]:
+    """匯入預設包（新格式或舊版 raw settings）；回 (Settings, meta)。
+    meta["stripped"] 列出為安全而剔除/修正嘅欄位，俾介面如實提示。"""
+    raw = Path(path).read_text(encoding="utf-8")
+    if len(raw) > 1_000_000:
+        raise ValueError("預設檔太大（上限 1 MB）")
+    data = json.loads(raw)
+    if isinstance(data, dict) and data.get("format") == PRESET_PACK_FORMAT:
+        if data.get("schema") != PRESET_PACK_SCHEMA:
+            raise ValueError(f"預設包版本唔受支援：schema={data.get('schema')}")
+        meta = {"name": str(data.get("name", ""))[:80],
+                "description": str(data.get("description", ""))[:300],
+                "app_version": str(data.get("app_version", ""))[:20],
+                "legacy": False}
+        settings_dict = data.get("settings")
+    else:  # 舊版直接匯出嘅 settings dict，照收但同樣過安全驗證
+        meta = {"name": "", "description": "", "app_version": "",
+                "legacy": True}
+        settings_dict = data
+    clean, notes = sanitize_settings_dict(settings_dict)
+    meta["stripped"] = notes
+    return Settings.from_dict(clean), meta
+
 def import_settings(path: str) -> Settings:
-    return Settings.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+    return import_preset_pack(path)[0]
 
 # ---- 新工具引擎
 def _run_simple(cmd: list[str], timeout: int = 1800) -> tuple[bool, str]:
@@ -2184,6 +2333,31 @@ TOOL_I18N = {
 TOOL_GROUP_KEYS = ["tool_group_edit", "tool_group_image_audio"]
 LANGS = ("zh-Hant", "zh-Hans", "en")
 
+
+# v1.3.0 安全預設包字串（三語齊全）
+I18N["zh-Hant"].update(dict(
+    preset_export="💾 匯出安全預設包", preset_import="📂 匯入預設包",
+    preset_exported="預設包已匯出：{path}（已剔除自訂參數同本機路徑，可安心分享）",
+    preset_imported="預設包已載入：{name}",
+    preset_stripped="為安全起見已剔除／修正：{fields}（自訂參數、本機路徑同覆蓋政策唔會跟預設包入嚟）",
+    preset_legacy="呢個係舊版設定檔，已過安全驗證先載入。",
+    err_preset_pack="預設包有問題：{detail}"))
+I18N["zh-Hans"].update(dict(
+    preset_export="💾 导出安全预设包", preset_import="📂 导入预设包",
+    preset_exported="预设包已导出：{path}（已剔除自定义参数和本机路径，可安心分享）",
+    preset_imported="预设包已载入：{name}",
+    preset_stripped="为安全起见已剔除／修正：{fields}（自定义参数、本机路径和覆盖政策不会随预设包进来）",
+    preset_legacy="这是旧版设置文件，已过安全验证才载入。",
+    err_preset_pack="预设包有问题：{detail}"))
+I18N["en"].update(dict(
+    preset_export="💾 Export safe preset pack",
+    preset_import="📂 Import preset pack",
+    preset_exported="Preset pack exported: {path} (custom args and local paths removed — safe to share)",
+    preset_imported="Preset pack loaded: {name}",
+    preset_stripped="Removed/fixed for safety: {fields} (custom args, local paths and overwrite policy never travel with a preset pack)",
+    preset_legacy="Legacy settings file — loaded only after safety validation.",
+    err_preset_pack="Preset pack problem: {detail}"))
+
 def normalize_lang(lang: str | None) -> str:
     aliases = {"zh": "zh-Hant", "zh-TW": "zh-Hant", "zh-HK": "zh-Hant",
                "zh-CN": "zh-Hans", "hans": "zh-Hans", "hant": "zh-Hant"}
@@ -2394,6 +2568,8 @@ def cli(argv: list[str]) -> int:
                         help="重複檔案只轉第一份")
         sp.add_argument("--speed-factor", type=float, default=1.0)
         sp.add_argument("--watermark", default="")
+        sp.add_argument("--preset-file", default="",
+                        help="由安全預設包載入設定（過安全驗證）")
     for name, help_text in (("gif", "影片轉 GIF"), ("contact-sheet", "縮圖聯絡表"),
                             ("merge", "合併多個檔案"), ("split", "分割影片"),
                             ("silence", "去靜音段"), ("speed", "變速 0.5x-2x"),
@@ -2414,6 +2590,13 @@ def cli(argv: list[str]) -> int:
         sp.add_argument("--gif-width", type=int, default=480)
         sp.add_argument("--cols", type=int, default=4)
         sp.add_argument("--rows", type=int, default=4)
+    pe = sub.add_parser("preset-export", help="匯出安全預設包 JSON（可分享）")
+    pe.add_argument("path", help="輸出 .json 路徑")
+    pe.add_argument("--preset", default="universal_mp4")
+    pe.add_argument("--name", default="")
+    pe.add_argument("--description", default="")
+    pi = sub.add_parser("preset-import", help="驗證並顯示預設包（唔轉檔）")
+    pi.add_argument("path", help="預設包 .json 路徑")
     hp = sub.add_parser("history", help="最近批量任務紀錄")
     hp.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
@@ -2437,6 +2620,29 @@ def cli(argv: list[str]) -> int:
             return 0 if not info.error else 1
     except RuntimeError as exc:
         print(friendly_error(exc, lang), file=sys.stderr); return 2
+    if args.cmd == "preset-export":
+        try:
+            export_settings(settings_from_preset(args.preset), args.path,
+                            name=args.name, description=args.description)
+        except (ValueError, OSError) as exc:
+            print(tr(lang, "err_preset_pack", detail=exc), file=sys.stderr)
+            return 2
+        print(tr(lang, "preset_exported", path=args.path)); return 0
+    if args.cmd == "preset-import":
+        try:
+            imported, meta = import_preset_pack(args.path)
+        except (ValueError, OSError) as exc:
+            print(tr(lang, "err_preset_pack", detail=exc), file=sys.stderr)
+            return 2
+        print(tr(lang, "preset_imported",
+                 name=meta["name"] or imported.preset))
+        if meta["legacy"]:
+            print(tr(lang, "preset_legacy"))
+        if meta["stripped"]:
+            print(tr(lang, "preset_stripped",
+                     fields=", ".join(meta["stripped"])))
+        print(json.dumps(imported.to_dict(), ensure_ascii=False, indent=1))
+        return 0
     if args.cmd == "history":
         for e in load_history(args.limit):
             print(f"{e.get('time','')} [{e.get('tool','convert')}] "
@@ -2479,7 +2685,13 @@ def cli(argv: list[str]) -> int:
         if not args.inputs:
             print(tr(lang, "err_no_files"), file=sys.stderr); return 2
         try:
-            s = settings_from_preset(args.preset)
+            if args.preset_file:
+                s, _meta = import_preset_pack(args.preset_file)
+                if _meta["stripped"]:
+                    print(tr(lang, "preset_stripped",
+                             fields=", ".join(_meta["stripped"])))
+            else:
+                s = settings_from_preset(args.preset)
         except ValueError as exc:
             print(friendly_error(exc, lang), file=sys.stderr); return 2
         s.parallel = max(1, min(4, args.parallel))
@@ -3125,8 +3337,8 @@ def run_gui(initial_files: list[str] | None = None) -> int:
     adv_btns = ttk.Frame(adv)
     adv_btns.grid(row=21, column=0, columnspan=7, sticky="w", pady=4)
     ttk.Button(adv_btns, text="👁 指令預覽", command=lambda: preview_cmd()).pack(side="left", padx=2)
-    ttk.Button(adv_btns, text="💾 匯出設定 JSON", command=lambda: save_preset()).pack(side="left", padx=2)
-    ttk.Button(adv_btns, text="📂 匯入設定 JSON", command=lambda: load_preset()).pack(side="left", padx=2)
+    ttk.Button(adv_btns, text=T("preset_export"), command=lambda: save_preset()).pack(side="left", padx=2)
+    ttk.Button(adv_btns, text=T("preset_import"), command=lambda: load_preset()).pack(side="left", padx=2)
     watch_var = tk.BooleanVar(value=False)
     ttk.Checkbutton(adv_btns, text="監察輸出旁 watch 資料夾自動轉檔",
                     variable=watch_var, command=lambda: toggle_watch()).pack(side="left", padx=6)
@@ -3240,17 +3452,22 @@ def run_gui(initial_files: list[str] | None = None) -> int:
         path = filedialog.asksaveasfilename(defaultextension=".json",
                                             filetypes=[("JSON 預設", "*.json")])
         if path:
-            Path(path).write_text(json.dumps(collect_settings().to_dict(),
-                                             ensure_ascii=False, indent=1),
-                                  encoding="utf-8")
-            status_var.set(f"預設已儲存：{path}")
+            try:
+                export_settings(collect_settings(), path)
+            except Exception as exc:
+                messagebox.showerror(T("err_title"),
+                                     T("err_preset_pack", detail=exc)); return
+            status_var.set(T("preset_exported", path=path))
 
     def load_preset():
         nonlocal settings
         path = filedialog.askopenfilename(filetypes=[("JSON 預設", "*.json")])
         if path:
-            settings = Settings.from_dict(
-                json.loads(Path(path).read_text(encoding="utf-8")))
+            try:
+                settings, meta = import_preset_pack(path)
+            except Exception as exc:
+                messagebox.showerror(T("err_title"),
+                                     T("err_preset_pack", detail=exc)); return
             quality_var.set(settings.quality)
             keep_struct_var.set(settings.keep_structure)
             overwrite_box.current({"skip": 0, "rename": 1, "overwrite": 2}.get(settings.overwrite, 1))
@@ -3259,7 +3476,13 @@ def run_gui(initial_files: list[str] | None = None) -> int:
                 preset_group_var.set(preset_group_of(settings.preset))
                 preset_search_var.set("")
             render_cards()
-            status_var.set(f"預設已載入：{path}")
+            msg = T("preset_imported", name=meta["name"] or settings.preset)
+            if meta["legacy"]:
+                msg += " " + T("preset_legacy")
+            if meta["stripped"]:
+                msg += " " + T("preset_stripped",
+                               fields=", ".join(meta["stripped"]))
+            status_var.set(msg)
 
     def toggle_watch():
         if watch_var.get():
